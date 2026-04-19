@@ -54,3 +54,4 @@ allure-report/
 allure-history/
 .allure-history-wt/
 .allure-history-init-*/
+.cargo/config.toml
