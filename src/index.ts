@@ -44,10 +44,14 @@ export {
 } from "./control.js";
 export { VirtualPortStream } from "./stream.js";
 export {
+  SerialError,
+  SerialEvent,
   SignalChanged,
   type CompanionSignals,
   type CreatePortOptions,
+  type DropPolicy,
   type HandFlow,
+  type InjectableErrors,
   type Parity,
   type PortInfo,
   type SignalChangedBit,

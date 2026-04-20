@@ -177,6 +177,43 @@ export type SignalChangedBit =
   (typeof SignalChanged)[keyof typeof SignalChanged];
 
 /**
+ * Raw `SERIAL_ERROR_*` bits from `ntddser.h`, surfaced to Win32 apps
+ * via `COMSTAT.Errors` / `ClearCommError`.
+ *
+ * Use with {@link VirtualPort.injectRawErrors} for tests that need
+ * exact bit-level control.  For normal use prefer the named flags
+ * on {@link InjectableErrors} which this module translates for you.
+ */
+export const SerialError = {
+  /** `CE_RXOVER` — driver's software queue overflowed. */
+  QUEUEOVERRUN: 0x0001,
+  /** `CE_OVERRUN` — UART hardware FIFO overrun. */
+  OVERRUN: 0x0002,
+  /** `CE_RXPARITY` — parity mismatch on a received byte. */
+  PARITY: 0x0004,
+  /** `CE_FRAME` — stop bit not detected as expected. */
+  FRAMING: 0x0008,
+  /** `CE_BREAK` — line break detected. */
+  BREAK: 0x0010,
+} as const;
+
+/**
+ * Raw `SERIAL_EV_*` bits from `ntddser.h`, used with `WaitCommEvent`.
+ * Used as the `fireEventMask` in raw error injection.
+ */
+export const SerialEvent = {
+  RXCHAR: 0x0001,
+  RXFLAG: 0x0002,
+  TXEMPTY: 0x0004,
+  CTS: 0x0008,
+  DSR: 0x0010,
+  RLSD: 0x0020,
+  BREAK: 0x0040,
+  ERR: 0x0080,
+  RING: 0x0100,
+} as const;
+
+/**
  * Modem output signals that the companion side can assert.
  *
  * Through null-modem crossover, these appear on the COM side as:
@@ -186,6 +223,73 @@ export type SignalChangedBit =
 export interface CompanionSignals {
   dtr?: boolean;
   rts?: boolean;
+}
+
+/**
+ * Error flags to inject so the COM-side application sees them on its
+ * next `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`.
+ *
+ * These emulate real UART / driver-queue conditions without needing
+ * buggy hardware, so you can test application error-handling paths.
+ *
+ * Error flags are latched (OR-ed into a pending set) and cleared when
+ * the COM side reads them — matching real hardware LSR semantics.
+ */
+export interface InjectableErrors {
+  /**
+   * Framing error — receiver did not see the stop bit at the expected
+   * time. Maps to `CE_FRAME` / `SERIAL_ERROR_FRAMING`.
+   */
+  framing?: boolean;
+
+  /**
+   * Parity mismatch — received parity bit did not match the configured
+   * parity. Maps to `CE_RXPARITY` / `SERIAL_ERROR_PARITY`.
+   */
+  parity?: boolean;
+
+  /**
+   * UART FIFO overrun — the hardware receive buffer filled before the
+   * CPU could service it; a byte was lost. Maps to `CE_OVERRUN` /
+   * `SERIAL_ERROR_OVERRUN`.
+   */
+  overrun?: boolean;
+
+  /**
+   * Driver-queue overflow — the serial driver's software buffer filled
+   * before the application read from it; bytes were lost. Maps to
+   * `CE_RXOVER` / `SERIAL_ERROR_QUEUEOVERRUN`.
+   *
+   * Usually you want {@link VirtualPort.setDropPolicy} instead, which
+   * sets this flag automatically when companion writes exceed the cap.
+   */
+  rxOverflow?: boolean;
+
+  /**
+   * Line break — a break condition was detected on the line. Maps to
+   * `CE_BREAK` / `SERIAL_ERROR_BREAK`. Also fires `EV_BREAK` if the
+   * COM side is waiting on it.
+   */
+  break?: boolean;
+
+  /**
+   * Also fire `EV_ERR` via `WaitCommEvent` for any app waiting on
+   * error events. Defaults to `true` if any error flag is set.
+   */
+  fireEvent?: boolean;
+}
+
+/**
+ * Drop policy — cap the number of bytes queued for the COM side.
+ * Writes past the cap are silently dropped from the writer's side
+ * but set `CE_RXOVER` + fire `EV_ERR` for the reader. Used to
+ * emulate a slow receiver that can't keep up with inbound data.
+ *
+ * Pass `{ maxRxQueued: 0 }` (or `undefined`) to disable the cap and
+ * restore the default blocking-backpressure behavior.
+ */
+export interface DropPolicy {
+  maxRxQueued: number;
 }
 
 /**

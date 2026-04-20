@@ -9,9 +9,13 @@ import {
 import { decodeSignalState, type RawSignalState } from "./signals.js";
 import { VirtualPortStream, type NativeStreamBinding } from "./stream.js";
 import {
+  SerialError,
+  SerialEvent,
   SignalChanged,
   type CompanionSignals,
   type CreatePortOptions,
+  type DropPolicy,
+  type InjectableErrors,
   type SignalState,
   type VirtualPortEventMap,
 } from "./types.js";
@@ -35,6 +39,18 @@ export interface NativePortBinding {
 
   /** Set companion-side output signals (DTR, RTS). */
   setSignals(dtr: boolean, rts: boolean): void;
+
+  /**
+   * Inject RX error flags that the COM-side app will observe on its
+   * next `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`, and
+   * optionally fire `SERIAL_EV_*` events via `WaitCommEvent`.
+   */
+  injectRxErrors(errorMask: number, fireEventMask: number): void;
+
+  /**
+   * Cap bytes queued for the COM side. 0 disables.
+   */
+  setDropPolicy(maxRxQueued: number): void;
 
   /** Shut down the signal notification thread. */
   shutdownSignals(): void;
@@ -191,6 +207,79 @@ export class VirtualPort extends EventEmitter<VirtualPortEventMap> {
       signals.dtr ?? this.#signalState?.dtr ?? false,
       signals.rts ?? this.#signalState?.rts ?? false,
     );
+  }
+
+  /**
+   * Inject serial error conditions that the COM-side application
+   * will observe on its next `ClearCommError` call.
+   *
+   * Each flag sets a corresponding bit in `COMSTAT.Errors`:
+   *   - `framing`    → `CE_FRAME`
+   *   - `parity`     → `CE_RXPARITY`
+   *   - `overrun`    → `CE_OVERRUN`
+   *   - `rxOverflow` → `CE_RXOVER`
+   *   - `break`      → `CE_BREAK` (also fires `EV_BREAK`)
+   *
+   * By default the injection also fires `EV_ERR` via `WaitCommEvent`
+   * so apps waiting for error events wake up immediately. Set
+   * `fireEvent: false` to silently latch without waking.
+   *
+   * Error bits are latched (OR-ed into a pending set) until the app
+   * reads them — matching real hardware LSR semantics.
+   *
+   * Emulating hardware without buggy hardware, perfect for testing
+   * application-level error-handling paths.
+   */
+  injectErrors(errors: InjectableErrors): void {
+    if (this.#destroyed) {
+      throw new Error("Port has been destroyed");
+    }
+
+    let errorMask = 0;
+    if (errors.framing)    errorMask |= SerialError.FRAMING;
+    if (errors.parity)     errorMask |= SerialError.PARITY;
+    if (errors.overrun)    errorMask |= SerialError.OVERRUN;
+    if (errors.rxOverflow) errorMask |= SerialError.QUEUEOVERRUN;
+    if (errors.break)      errorMask |= SerialError.BREAK;
+
+    if (errorMask === 0) return; // nothing to inject
+
+    const fireEvent = errors.fireEvent ?? true;
+    let fireEventMask = 0;
+    if (fireEvent) {
+      fireEventMask |= SerialEvent.ERR;
+      if (errors.break) fireEventMask |= SerialEvent.BREAK;
+    }
+
+    this.#native.injectRxErrors(errorMask, fireEventMask);
+  }
+
+  /**
+   * Lower-level variant of {@link injectErrors} that takes raw
+   * `SERIAL_ERROR_*` and `SERIAL_EV_*` bitmasks. Use the
+   * {@link SerialError} and {@link SerialEvent} constant groups.
+   */
+  injectRawErrors(errorMask: number, fireEventMask = 0): void {
+    if (this.#destroyed) {
+      throw new Error("Port has been destroyed");
+    }
+    this.#native.injectRxErrors(errorMask, fireEventMask);
+  }
+
+  /**
+   * Cap the bytes queued for the COM side. Writes past the cap are
+   * silently dropped from the writer's side but set `CE_RXOVER` +
+   * fire `EV_ERR` for the reader — emulating a slow receiver that
+   * can't keep up with inbound data.
+   *
+   * Pass `{ maxRxQueued: 0 }` to disable the cap and restore default
+   * blocking-backpressure behavior.
+   */
+  setDropPolicy(policy: DropPolicy): void {
+    if (this.#destroyed) {
+      throw new Error("Port has been destroyed");
+    }
+    this.#native.setDropPolicy(policy.maxRxQueued);
   }
 
   /**
