@@ -1,6 +1,6 @@
-//! Native stream implementation — bridges overlapped I/O on the
-//! companion device handle to Node.js readable/writable stream
-//! callbacks via ThreadsafeFunction.
+//! Native stream implementation — bridges the platform `Backend`'s
+//! blocking read/write primitives to Node.js readable/writable stream
+//! callbacks via `ThreadsafeFunction`.
 //!
 //! ## Architecture
 //!
@@ -8,29 +8,24 @@
 //!  JS thread                  Read thread
 //!  ────────                  ────────────
 //!  stream._read() ──────►   resume event
-//!                           ReadFile (overlapped, blocks)
+//!                           Backend::read_blocking (blocks)
 //!  push(chunk) ◄──────────  ThreadsafeFunction callback
 //!  (backpressure) ────────► pause (atomic flag)
 //!
-//!  stream._write(chunk) ──► WriteFile (overlapped, on worker thread)
+//!  stream._write(chunk) ──► Backend::write_blocking (on worker thread)
 //!  callback(err) ◄────────  completion
 //! ```
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use napi::bindgen_prelude::*;
-use napi::threadsafe_function::{
-    ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode,
-};
-use std::sync::Mutex;
+use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
-use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_OPERATION_ABORTED};
-use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 
-use crate::error::SendHandle;
-use crate::overlapped::{cancel_io, OverlappedEvent};
+use crate::platform::{Backend, IoOutcome, PortBackend};
+use crate::port::BackendHandle;
 
 /// Read buffer size — matches the driver's ring buffer default.
 const READ_BUF_SIZE: usize = 64 * 1024;
@@ -40,7 +35,7 @@ const READ_BUF_SIZE: usize = 64 * 1024;
 /// The TypeScript `VirtualPortStream` wraps this to implement `Duplex`.
 #[napi]
 pub struct PortStreamNative {
-    handle: SendHandle,
+    handle: BackendHandle,
     shutdown: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     read_thread: Option<JoinHandle<()>>,
@@ -53,7 +48,7 @@ pub struct PortStreamNative {
 
 impl PortStreamNative {
     /// Create a new native stream for the given companion device handle.
-    pub fn new(handle: SendHandle) -> Self {
+    pub fn new(handle: BackendHandle) -> Self {
         Self {
             handle,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -113,7 +108,7 @@ impl PortStreamNative {
         Ok(())
     }
 
-    /// Write a buffer to the companion device (overlapped I/O).
+    /// Write a buffer to the companion device.
     ///
     /// The callback is invoked when the write completes, following Node.js
     /// convention: callback(null) on success, callback(Error) on failure.
@@ -140,11 +135,9 @@ impl PortStreamNative {
                 let result = Self::do_write(handle, &data);
                 match result {
                     Ok(()) => {
-                        // callback(null) — success
                         tsfn.call(Ok(()), ThreadsafeFunctionCallMode::NonBlocking);
                     }
                     Err(e) => {
-                        // callback(Error) — failure
                         tsfn.call(
                             Err(napi::Error::new(napi::Status::GenericFailure, e.to_string())),
                             ThreadsafeFunctionCallMode::NonBlocking,
@@ -180,7 +173,7 @@ impl PortStreamNative {
         self.shutdown.store(true, Ordering::Release);
 
         // Cancel pending I/O so the read thread unblocks.
-        let _ = cancel_io(self.handle.raw());
+        Backend::cancel_pending_io(self.handle);
 
         // Join the read thread.
         if let Some(thread) = self.read_thread.take() {
@@ -198,16 +191,16 @@ impl PortStreamNative {
 
     /// The read thread's main loop.
     fn read_thread_main(
-        handle: SendHandle,
+        handle: BackendHandle,
         tsfn: ThreadsafeFunction<Buffer, ErrorStrategy::Fatal>,
         error_tsfn: Arc<Mutex<Option<ThreadsafeFunction<String, ErrorStrategy::Fatal>>>>,
         shutdown: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
     ) {
-        let mut overlapped = match OverlappedEvent::new() {
-            Ok(o) => o,
+        let mut ctx = match Backend::new_io_context() {
+            Ok(c) => c,
             Err(e) => {
-                eprintln!("ghostcom: read thread failed to create overlapped event: {e}");
+                eprintln!("ghostcom: read thread failed to create I/O context: {e}");
                 return;
             }
         };
@@ -227,54 +220,23 @@ impl PortStreamNative {
                 thread::sleep(std::time::Duration::from_millis(1));
             }
 
-            // Reset the overlapped event.
-            if let Err(e) = overlapped.reset() {
-                eprintln!("ghostcom: read thread reset error: {e}");
-                break;
-            }
-
-            // Issue overlapped ReadFile.
-            let mut bytes_read: u32 = 0;
-            let read_ok = unsafe {
-                ReadFile(
-                    handle.raw(),
-                    Some(&mut buffer),
-                    Some(&mut bytes_read),
-                    Some(overlapped.as_mut_ptr()),
-                )
-            };
-
-            match read_ok {
-                Ok(()) => {
-                    // Completed synchronously — data is ready.
+            match Backend::read_blocking(handle, &mut ctx, &mut buffer) {
+                Ok(IoOutcome::Completed(n)) if n > 0 => {
+                    let chunk = Buffer::from(&buffer[..n]);
+                    // ErrorStrategy::Fatal: call takes value directly.
+                    tsfn.call(chunk, ThreadsafeFunctionCallMode::NonBlocking);
                 }
-                Err(e) if e.code() == ERROR_IO_PENDING.into() => {
-                    // Pending — wait for completion.
-                    match overlapped.wait_infinite() {
-                        Ok(()) => {
-                            match overlapped.get_result(handle.raw()) {
-                                Ok(n) => bytes_read = n,
-                                Err(_) => {
-                                    if shutdown.load(Ordering::Acquire) {
-                                        break;
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-                        Err(_) => {
-                            if shutdown.load(Ordering::Acquire) {
-                                break;
-                            }
-                            continue;
-                        }
+                Ok(IoOutcome::Completed(_)) => {
+                    // Zero-byte read. Treat as no-op and loop.
+                }
+                Ok(IoOutcome::Cancelled) => {
+                    // Shutdown path (or spurious cancel) — re-check flag.
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
                     }
                 }
                 Err(e) => {
                     if shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if e.code() == ERROR_OPERATION_ABORTED.into() {
                         break;
                     }
                     let msg = format!("ghostcom read error: {e}");
@@ -287,51 +249,24 @@ impl PortStreamNative {
                     break;
                 }
             }
-
-            if bytes_read > 0 {
-                let chunk = Buffer::from(&buffer[..bytes_read as usize]);
-                // ErrorStrategy::Fatal: call takes value directly (no Ok() wrapper).
-                tsfn.call(chunk, ThreadsafeFunctionCallMode::NonBlocking);
-            }
         }
     }
 
-    /// Perform a synchronous-overlapped write of ALL bytes in `data`.
+    /// Perform a write of ALL bytes in `data`.
     ///
-    /// The driver's ring buffer has `GCOM_RING_BUFFER_SIZE - 1` capacity.
-    /// A single WriteFile may accept fewer bytes than requested when the ring
-    /// is nearly full. This function retries until every byte is written or an
-    /// error occurs, so callers always get a fully-written guarantee.
-    fn do_write(handle: SendHandle, data: &[u8]) -> napi::Result<()> {
+    /// The driver's ring buffer has finite capacity. A single write may
+    /// accept fewer bytes than requested when the ring is nearly full.
+    /// This function retries until every byte is written or an error
+    /// occurs, so callers always get a fully-written guarantee.
+    fn do_write(handle: BackendHandle, data: &[u8]) -> napi::Result<()> {
+        let mut ctx = Backend::new_io_context()?;
         let mut offset = 0usize;
 
         while offset < data.len() {
-            let mut overlapped = OverlappedEvent::new()?;
-            overlapped.reset()?;
-
-            let remaining = &data[offset..];
-            let mut bytes_written: u32 = 0;
-
-            let write_ok = unsafe {
-                WriteFile(
-                    handle.raw(),
-                    Some(remaining),
-                    Some(&mut bytes_written),
-                    Some(overlapped.as_mut_ptr()),
-                )
-            };
-
-            let written = match write_ok {
-                Ok(()) => bytes_written as usize,
-                Err(e) if e.code() == ERROR_IO_PENDING.into() => {
-                    overlapped.wait_infinite()?;
-                    overlapped.get_result(handle.raw())? as usize
-                }
-                Err(e) => return Err(crate::error::win_err("WriteFile", e)),
-            };
+            let written = Backend::write_blocking(handle, &mut ctx, &data[offset..])?;
 
             if written == 0 {
-                // Driver accepted 0 bytes — ring full and no progress.
+                // Kernel accepted 0 bytes — ring full and no progress.
                 // Yield briefly and retry rather than spinning hard.
                 std::thread::sleep(std::time::Duration::from_millis(1));
             } else {

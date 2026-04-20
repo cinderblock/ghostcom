@@ -607,3 +607,79 @@ pnputil /add-driver C:\GhostCOM-src\driver\build\x64\Release\ghostcom-port.inf /
    `WdfRequestCompleteWithInformation(…, sizeof(SERIAL_BAUD_RATE))`
    which *should* set Information. Could be an addon FFI binding
    issue with the `lpBytesReturned` param.
+
+---
+
+## 2026-04-20 — Refactor addon around a `PortBackend` trait
+
+### Context
+- GhostCOM is Windows-only today (`"os": ["win32"]` in package.json).
+  The addon was structured around `windows` crate imports throughout,
+  with `HANDLE` + overlapped I/O leaking into every module.
+- User asked about feasibility of Linux/macOS drivers exposing the
+  same virtual-COM API to external apps. Feasibility is moderate on
+  Linux (userspace PTY), harder on macOS (kexts effectively dead;
+  PTY approach viable with caveats).
+- Goal of this change: introduce a platform abstraction **now** so
+  Unix backends are a "implement the trait" task rather than a deep
+  refactor. No behaviour change on Windows.
+
+### Did: introduced `PortBackend` trait + platform/ subtree
+- `addon/src/wire.rs` — protocol structs (`GcomSignalState`,
+  `GcomCreatePortResponse`, etc.) moved here from `ioctl.rs`. These
+  are platform-neutral and shared by all backends.
+- `addon/src/platform/mod.rs` — defines the `PortBackend` trait with
+  associated `Handle` and `IoContext` types. Selects one impl via
+  `cfg(target_os = ...)` and re-exports as `platform::Backend`. Shared
+  code calls `Backend::create_port(...)` — associated functions on a
+  zero-sized marker type, no vtable overhead.
+- `addon/src/platform/windows/{mod,handle,ioctls,overlapped,error}.rs`
+  — Windows impl. The `SendHandle` wrapper, `CTL_CODE` encoding, and
+  overlapped helpers all moved here from the top-level files.
+- `addon/src/platform/{linux,macos}/mod.rs` — stubs with `compile_error!`
+  pointing at `plans/linux-macos-implementation.md`.
+- `addon/Cargo.toml` — the `windows` crate dependency is now behind
+  `cfg(target_os = "windows")` so non-Windows targets can compile.
+- `addon/src/{control,port,signals,stream}.rs` — napi-facing files
+  rewritten to call `Backend::*` functions instead of Win32 directly.
+  No `#[cfg]` gates in these files at all.
+
+### Did: cleaned up `ERROR_OPERATION_ABORTED` detection
+- Old code in `stream.rs` checked `e.code() == ERROR_OPERATION_ABORTED`
+  on a raw `windows::core::Error` before conversion to `napi::Error`.
+  My first pass at the refactor converted to napi::Error too early
+  and I had to match on HRESULT strings embedded in the error message
+  — gross.
+- Added `OverlappedEvent::get_result_cancellable()` that returns
+  `napi::Result<Option<u32>>` — `None` for `ERROR_OPERATION_ABORTED`,
+  `Some(n)` for real completions, `Err` for other failures. The
+  backend now uses this cleanly and shared code sees a typed
+  `IoOutcome::Cancelled` variant.
+
+### Result
+- `bunx napi build --release` compiles in ~9s (unchanged).
+- `cargo clippy --release` — clean, no warnings.
+- `bunx tsc` — passes.
+- `bun run build` (full production build) — passes.
+- The `.node` binary at `addon/ghostcom.node` is produced as before.
+- No integration tests run yet (they require driver install). User
+  should run `bun run test` to confirm behavioural parity.
+
+### Decision / Next
+- Refactor is in place. Follow-up work = Phase 1 of Linux plan in
+  `plans/linux-macos-implementation.md`.
+- If Unix backends are not pursued, the trait adds very little
+  complexity: it's one extra file (`platform/mod.rs`) and a
+  directory split in `addon/src/platform/windows/`. No runtime cost.
+
+### Risks flagged for review
+- **Cancellation semantics**: the new `IoOutcome::Cancelled` variant
+  collapses both "explicit `cancel_pending_io`" and "short read we
+  couldn't interpret" into one outcome. Behaviour matches the old
+  code (which also treated both as "break out of loop if shutdown
+  flag set"), but the naming is now more visible and may need
+  splitting if a future platform distinguishes them meaningfully.
+- **No new integration tests added**: the refactor is validated by
+  `cargo check`/`clippy` only. A full `bun run test` cycle (requires
+  driver install + reboot if needed) should confirm byte-for-byte
+  parity on Windows before shipping.

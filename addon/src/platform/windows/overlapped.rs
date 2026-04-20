@@ -6,9 +6,11 @@
 
 use std::mem;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject};
+
+use super::error::win_err;
 
 /// An OVERLAPPED structure with an owned event handle.
 ///
@@ -26,8 +28,7 @@ impl OverlappedEvent {
     /// Create a new overlapped structure with a manual-reset event.
     pub fn new() -> napi::Result<Self> {
         let event = unsafe {
-            CreateEventW(None, true, false, None)
-                .map_err(|e| crate::error::win_err("CreateEvent", e))?
+            CreateEventW(None, true, false, None).map_err(|e| win_err("CreateEvent", e))?
         };
 
         let mut overlapped: OVERLAPPED = unsafe { mem::zeroed() };
@@ -46,8 +47,7 @@ impl OverlappedEvent {
     /// overlapped operation.
     pub fn reset(&self) -> napi::Result<()> {
         unsafe {
-            ResetEvent(self.event)
-                .map_err(|e| crate::error::win_err("ResetEvent", e))?;
+            ResetEvent(self.event).map_err(|e| win_err("ResetEvent", e))?;
         }
         Ok(())
     }
@@ -83,17 +83,32 @@ impl OverlappedEvent {
         let mut bytes_transferred: u32 = 0;
         unsafe {
             GetOverlappedResult(handle, &self.overlapped, &mut bytes_transferred, false)
-                .map_err(|e| crate::error::win_err("GetOverlappedResult", e))?;
+                .map_err(|e| win_err("GetOverlappedResult", e))?;
         }
         Ok(bytes_transferred)
+    }
+
+    /// Like `get_result`, but returns `Ok(None)` when the I/O was cancelled
+    /// via `CancelIoEx` (ERROR_OPERATION_ABORTED) rather than surfacing it
+    /// as an error. Other failures still return `Err`.
+    ///
+    /// Used by blocking-cancellable operations where cancellation is a
+    /// normal shutdown path.
+    pub fn get_result_cancellable(&mut self, handle: HANDLE) -> napi::Result<Option<u32>> {
+        let mut bytes_transferred: u32 = 0;
+        match unsafe { GetOverlappedResult(handle, &self.overlapped, &mut bytes_transferred, false) }
+        {
+            Ok(()) => Ok(Some(bytes_transferred)),
+            Err(e) if e.code() == ERROR_OPERATION_ABORTED.into() => Ok(None),
+            Err(e) => Err(win_err("GetOverlappedResult", e)),
+        }
     }
 
     /// Signal this event externally (used for shutdown signaling).
     #[allow(dead_code)]
     pub fn signal(&self) -> napi::Result<()> {
         unsafe {
-            SetEvent(self.event)
-                .map_err(|e| crate::error::win_err("SetEvent (shutdown)", e))?;
+            SetEvent(self.event).map_err(|e| win_err("SetEvent (shutdown)", e))?;
         }
         Ok(())
     }
@@ -117,10 +132,10 @@ impl Drop for OverlappedEvent {
 
 /// Open a device by path with overlapped I/O enabled.
 pub fn open_device_overlapped(path: &str) -> napi::Result<HANDLE> {
+    use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    use windows::Win32::Foundation::GENERIC_READ;
     // GENERIC_WRITE is 0x40000000
     const GENERIC_WRITE: u32 = 0x40000000;
 
@@ -135,7 +150,7 @@ pub fn open_device_overlapped(path: &str) -> napi::Result<HANDLE> {
             FILE_FLAG_OVERLAPPED,
             None,
         )
-        .map_err(|e| crate::error::win_err(&format!("CreateFile({path})"), e))?
+        .map_err(|e| win_err(&format!("CreateFile({path})"), e))?
     };
 
     Ok(handle)
@@ -168,7 +183,7 @@ fn open_device_sync_access(path: &str, access: u32) -> napi::Result<HANDLE> {
             FILE_ATTRIBUTE_NORMAL,
             None,
         )
-        .map_err(|e| crate::error::win_err(&format!("CreateFile({path})"), e))?
+        .map_err(|e| win_err(&format!("CreateFile({path})"), e))?
     };
 
     Ok(handle)
@@ -210,7 +225,7 @@ pub unsafe fn device_ioctl(
             Some(&mut bytes_returned),
             None,
         )
-        .map_err(|e| crate::error::win_err("DeviceIoControl", e))?;
+        .map_err(|e| win_err("DeviceIoControl", e))?;
     }
 
     Ok(bytes_returned)
@@ -260,19 +275,18 @@ pub unsafe fn device_ioctl_overlapped(
     };
 
     match result {
-        Ok(()) => Ok(()),  // Completed synchronously
-        Err(e) if e.code() == ERROR_IO_PENDING.into() => Ok(()),  // Pending — wait on event
-        Err(e) => Err(crate::error::win_err("DeviceIoControl (overlapped)", e)),
+        Ok(()) => Ok(()),                                    // Completed synchronously
+        Err(e) if e.code() == ERROR_IO_PENDING.into() => Ok(()), // Pending — wait on event
+        Err(e) => Err(win_err("DeviceIoControl (overlapped)", e)),
     }
 }
 
 /// Cancel all pending overlapped I/O on a handle.
-pub fn cancel_io(handle: HANDLE) -> napi::Result<()> {
+pub fn cancel_io(handle: HANDLE) {
     use windows::Win32::System::IO::CancelIoEx;
 
     unsafe {
-        // CancelIoEx with NULL overlapped cancels all pending I/O.
+        // CancelIoEx with NULL overlapped cancels all pending I/O on any thread.
         let _ = CancelIoEx(handle, None);
     }
-    Ok(())
 }

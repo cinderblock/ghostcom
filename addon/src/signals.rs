@@ -1,24 +1,23 @@
 //! Signal change notification thread.
 //!
-//! Runs a dedicated OS thread that issues overlapped
-//! IOCTL_GCOM_WAIT_SIGNAL_CHANGE requests to the companion device.
-//! When the driver completes the request (because a signal changed
-//! on the COM side), the thread invokes a ThreadsafeFunction to
-//! deliver the signal state snapshot to the JavaScript event loop.
+//! Runs a dedicated OS thread that issues blocking "wait for signal
+//! change" calls against the companion device. When a change occurs,
+//! the thread invokes a `ThreadsafeFunction` to deliver the new
+//! `GcomSignalState` snapshot to the JavaScript event loop.
+//!
+//! Platform specifics (overlapped I/O on Windows, `TIOCMIWAIT` on Linux,
+//! etc.) are hidden behind `Backend::wait_signal_change_blocking`.
 
-use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
-use napi::threadsafe_function::{
-    ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode,
-};
 
-use crate::error::SendHandle;
-use crate::ioctl::*;
-use crate::overlapped::{cancel_io, device_ioctl_overlapped, OverlappedEvent};
+use crate::platform::{Backend, IoOutcome, PortBackend};
+use crate::port::BackendHandle;
+use crate::wire::GcomSignalState;
 
 /// Raw signal state object passed to JavaScript.
 ///
@@ -76,8 +75,8 @@ impl From<&GcomSignalState> for RawSignalStateJs {
 
 /// Managed signal notification thread.
 pub struct SignalWatcher {
-    /// Handle copy used solely for CancelIoEx on shutdown.
-    handle: SendHandle,
+    /// Handle copy used solely for cancellation on shutdown.
+    handle: BackendHandle,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -85,18 +84,19 @@ pub struct SignalWatcher {
 impl SignalWatcher {
     /// Start the signal notification thread.
     ///
-    /// `handle` must be a valid, overlapped-capable handle to a
-    /// companion device (`\\.\GCOM<N>`).
+    /// `handle` must be a valid handle to a companion device opened in
+    /// a mode that supports `wait_signal_change_blocking`.
     ///
-    /// `callback` is a ThreadsafeFunction that will be called on the
+    /// `callback` is a `ThreadsafeFunction` that will be called on the
     /// JS event loop thread whenever a signal changes.
     ///
-    /// Using `ErrorStrategy::Fatal`: the JS callback receives `(RawSignalState)`
-    /// directly instead of the `(null, RawSignalState)` that `CalleeHandled`
-    /// would produce. With `CalleeHandled` the TypeScript callback's first
-    /// argument would be `null` and the signal state silently discarded.
+    /// Using `ErrorStrategy::Fatal`: the JS callback receives
+    /// `(RawSignalState)` directly instead of the `(null, RawSignalState)`
+    /// that `CalleeHandled` would produce. With `CalleeHandled` the
+    /// TypeScript callback's first argument would be `null` and the signal
+    /// state silently discarded.
     pub fn start(
-        handle: SendHandle,
+        handle: BackendHandle,
         callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
     ) -> Self {
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -120,10 +120,10 @@ impl SignalWatcher {
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
 
-        // Cancel the pending overlapped IOCTL so the thread's
-        // wait_infinite() unblocks immediately. Without this the thread
-        // would block until the next signal change (possibly never).
-        let _ = cancel_io(self.handle.raw());
+        // Cancel any blocked wait_signal_change_blocking so the thread
+        // unblocks immediately. Without this the thread would block
+        // until the next signal change (possibly never).
+        Backend::cancel_pending_io(self.handle);
 
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -132,14 +132,16 @@ impl SignalWatcher {
 
     /// The thread's main loop.
     fn thread_main(
-        handle: SendHandle,
+        handle: BackendHandle,
         callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
         shutdown: Arc<AtomicBool>,
     ) {
-        let mut overlapped = match OverlappedEvent::new() {
-            Ok(o) => o,
+        let mut ctx = match Backend::new_io_context() {
+            Ok(c) => c,
             Err(e) => {
-                eprintln!("ghostcom: failed to create overlapped event for signal watcher: {e}");
+                eprintln!(
+                    "ghostcom: failed to create I/O context for signal watcher: {e}"
+                );
                 return;
             }
         };
@@ -149,55 +151,25 @@ impl SignalWatcher {
                 break;
             }
 
-            let mut signal_state = GcomSignalState::default();
-
-            // Issue the overlapped WAIT_SIGNAL_CHANGE IOCTL.
-            let ioctl_result = unsafe {
-                device_ioctl_overlapped(
-                    handle.raw(),
-                    IOCTL_GCOM_WAIT_SIGNAL_CHANGE,
-                    std::ptr::null(),
-                    0,
-                    &mut signal_state as *mut _ as *mut u8,
-                    mem::size_of::<GcomSignalState>() as u32,
-                    &mut overlapped,
-                )
-            };
-
-            if let Err(e) = ioctl_result {
-                if shutdown.load(Ordering::Acquire) {
-                    break;
+            match Backend::wait_signal_change_blocking(handle, &mut ctx) {
+                Ok(IoOutcome::Completed(state)) => {
+                    let js_state = RawSignalStateJs::from(&state);
+                    // ErrorStrategy::Fatal: call takes value directly.
+                    callback.call(js_state, ThreadsafeFunctionCallMode::NonBlocking);
                 }
-                eprintln!("ghostcom: signal watcher IOCTL failed: {e}");
-                thread::sleep(std::time::Duration::from_millis(100));
-                continue;
-            }
-
-            // Wait for the IOCTL to complete (blocks this thread).
-            match overlapped.wait_infinite() {
-                Ok(()) => {}
-                Err(_) => {
+                Ok(IoOutcome::Cancelled) => {
+                    // Either explicit shutdown or a spurious cancel —
+                    // loop and re-check the shutdown flag.
                     if shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    continue;
                 }
-            }
-
-            // Get the result (byte count).
-            match overlapped.get_result(handle.raw()) {
-                Ok(bytes) => {
-                    if bytes as usize >= mem::size_of::<GcomSignalState>() {
-                        let js_state = RawSignalStateJs::from(&signal_state);
-                        // ErrorStrategy::Fatal: call takes value directly.
-                        callback.call(js_state, ThreadsafeFunctionCallMode::NonBlocking);
-                    }
-                }
-                Err(_) => {
+                Err(e) => {
                     if shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    continue;
+                    eprintln!("ghostcom: signal watcher error: {e}");
+                    thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
         }

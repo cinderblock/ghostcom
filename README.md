@@ -28,11 +28,18 @@ Create fake serial ports that appear as real COM ports to the operating system. 
 ┌─────────────────────────────────────────────────────────────┐
 │  Rust Native Addon (napi-rs)                                │
 │  Overlapped I/O threads + ThreadsafeFunction callbacks      │
+│                                                             │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │  PortBackend trait (platform-neutral)                 │  │
+│  │    ├── WindowsBackend  (KMDF, shipped)                │  │
+│  │    ├── LinuxBackend    (planned — PTY-based)          │  │
+│  │    └── MacosBackend    (planned — PTY + launchd)      │  │
+│  └───────────────────────────────────────────────────────┘  │
 └──────────────┬──────────────────────────┬───────────────────┘
                │ ReadFile/WriteFile       │ DeviceIoControl
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  KMDF Kernel Driver                                         │
+│  KMDF Kernel Driver (Windows)                               │
 │  \\.\GCOM<N>           ←──ring buffers──→  \\.\COM<N>       │
 │  (companion device)     (signal state)     (serial port)    │
 └──────────────────────────────────────────┬──────────────────┘
@@ -41,6 +48,12 @@ Create fake serial ports that appear as real COM ports to the operating system. 
                               External application
                               (PuTTY, firmware tools, etc.)
 ```
+
+The addon is organised around a `PortBackend` trait (in
+`addon/src/platform/mod.rs`) so that the Windows KMDF path is just one
+implementation of a platform-neutral contract. See
+[`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md)
+for the design of the Linux and macOS backends.
 
 ## Quick Start
 
@@ -251,6 +264,25 @@ For development, the driver can be self-signed with test signing enabled. For pr
 3. Submit for [attestation signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation) via the Hardware Dev Center
 
 Alternatively, consider a UMDF v2 (User-Mode Driver Framework) port, which only requires standard Authenticode signing.
+
+## Roadmap
+
+GhostCOM currently ships a **Windows-only** kernel-mode implementation.
+The Rust addon is already factored around a `PortBackend` trait, so adding
+Unix backends is a matter of implementing the trait rather than refactoring
+the napi or TypeScript layers.
+
+- **Linux** (planned) — userspace PTY-based backend with `TIOCMIWAIT` for
+  modem-line change notification. No kernel module required for the first
+  version; a `tty0tty`-style char-device module is a later option for
+  strict `termios` fidelity.
+- **macOS** (planned) — userspace PTY backend with a privileged helper
+  daemon to create discoverable `/dev/cu.GhostCOM<N>` symlinks. Kernel
+  extensions are explicitly **not** on the roadmap due to Apple's
+  deprecation of kexts.
+
+Full design, tradeoffs, and phased rollout plan live in
+[`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md).
 
 ## License
 
