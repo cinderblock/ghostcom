@@ -131,6 +131,21 @@ typedef struct _GCOM_PORT_PAIR {
     /* Statistics */
     SERIALPERF_STATS     PerfStats;
 
+    /*
+     * Injected RX error state — set by IOCTL_GCOM_INJECT_RX_ERRORS,
+     * consumed (and cleared) by IOCTL_SERIAL_GET_COMMSTATUS to
+     * match real hardware semantics: errors are latched in the
+     * LSR and cleared by reading status.  Protected by DataLock.
+     */
+    ULONG                PendingErrors;
+    /*
+     * Drop policy — companion writes that would push the
+     * CompanionToCom ring past MaxRxQueued bytes drop the excess
+     * and set SERIAL_ERROR_QUEUEOVERRUN.  0 = disabled.
+     * Protected by DataLock.
+     */
+    ULONG                MaxRxQueued;
+
     /* Reference count for safe teardown */
     volatile LONG        RefCount;
 

@@ -57,6 +57,28 @@
 #define IOCTL_GCOM_SET_SIGNALS \
     CTL_CODE(GCOM_DEVICE_TYPE, 0x812, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 
+/*
+ * Inject RX errors that the COM-side app will observe on its next
+ * IOCTL_SERIAL_GET_COMMSTATUS and (if the matching wait mask bits
+ * are set) on a WaitCommEvent completion.
+ *
+ * Used to test application-level error handling without needing
+ * actual buggy hardware.  Error flags are latched; the COM side
+ * reads and clears them atomically via GET_COMMSTATUS.
+ */
+#define IOCTL_GCOM_INJECT_RX_ERRORS \
+    CTL_CODE(GCOM_DEVICE_TYPE, 0x813, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+
+/*
+ * Configure the RX drop policy.  When MaxRxQueued > 0, companion
+ * writes that would push CompanionToCom past MaxRxQueued bytes
+ * drop the excess and latch SERIAL_ERROR_QUEUEOVERRUN.  This
+ * emulates a receiver whose software buffer cannot keep up with
+ * inbound data.  MaxRxQueued == 0 disables the policy (default).
+ */
+#define IOCTL_GCOM_SET_DROP_POLICY \
+    CTL_CODE(GCOM_DEVICE_TYPE, 0x814, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+
 
 /* ── Data structures ──────────────────────────────────────────── */
 
@@ -155,6 +177,37 @@ typedef struct _GCOM_SET_SIGNALS {
     ULONG DtrState;           /* BOOLEAN as ULONG */
     ULONG RtsState;           /* BOOLEAN as ULONG */
 } GCOM_SET_SIGNALS, *PGCOM_SET_SIGNALS;
+
+/*
+ * Payload for IOCTL_GCOM_INJECT_RX_ERRORS.
+ *
+ * ErrorMask is OR-ed of SERIAL_ERROR_* bits from ntddser.h:
+ *   SERIAL_ERROR_BREAK        (0x10) line break detected
+ *   SERIAL_ERROR_FRAMING      (0x08) framing error
+ *   SERIAL_ERROR_OVERRUN      (0x02) UART FIFO overrun (byte lost)
+ *   SERIAL_ERROR_QUEUEOVERRUN (0x01) driver-queue overflow (bytes lost)
+ *   SERIAL_ERROR_PARITY       (0x04) parity mismatch
+ *
+ * FireEventMask is OR-ed of SERIAL_EV_* bits that should also be
+ * delivered via WaitCommEvent (typically SERIAL_EV_ERR and/or
+ * SERIAL_EV_BREAK); the driver masks this against the COM side's
+ * current wait mask before completing any pending WAIT_ON_MASK IRP.
+ */
+typedef struct _GCOM_INJECT_ERRORS {
+    ULONG ErrorMask;
+    ULONG FireEventMask;
+} GCOM_INJECT_ERRORS, *PGCOM_INJECT_ERRORS;
+
+/*
+ * Payload for IOCTL_GCOM_SET_DROP_POLICY.
+ *
+ * MaxRxQueued: maximum bytes allowed in the CompanionToCom ring
+ * (the COM-side's RX queue) before companion writes start dropping
+ * the excess and latching SERIAL_ERROR_QUEUEOVERRUN.  0 disables.
+ */
+typedef struct _GCOM_SET_DROP_POLICY {
+    ULONG MaxRxQueued;
+} GCOM_SET_DROP_POLICY, *PGCOM_SET_DROP_POLICY;
 
 #pragma pack(pop)
 

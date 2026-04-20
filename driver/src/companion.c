@@ -389,26 +389,69 @@ GcomCompEvtWrite(
 
     WdfSpinLockAcquire(pp->DataLock);
 
-    ULONG bytesWritten = GcomRingWrite(&pp->CompanionToCom,
-                                        (const PUCHAR)inputBuf,
-                                        (ULONG)min(inputLen, Length));
+    /*
+     * Drop policy — when MaxRxQueued is set, cap the COM-side RX
+     * queue at that many bytes.  Any write that would push past
+     * the cap is truncated and SERIAL_ERROR_QUEUEOVERRUN is
+     * latched so the COM-side app sees the overflow on its next
+     * ClearCommError / IOCTL_SERIAL_GET_COMMSTATUS.
+     *
+     * We also complete the request with the *full* requested
+     * length (not the truncated count) so the companion-side
+     * writer doesn't see backpressure — matching the lossy
+     * hardware-style behavior we're trying to emulate.
+     */
+    ULONG requested = (ULONG)min(inputLen, Length);
+    ULONG toWrite = requested;
+    BOOLEAN dropped = FALSE;
 
-    if (bytesWritten > 0) {
+    if (pp->MaxRxQueued > 0) {
+        ULONG currentlyQueued = GcomRingReadAvailable(&pp->CompanionToCom);
+        ULONG allowed = (currentlyQueued >= pp->MaxRxQueued)
+                            ? 0
+                            : pp->MaxRxQueued - currentlyQueued;
+        if (toWrite > allowed) {
+            toWrite = allowed;
+            dropped = TRUE;
+            pp->PendingErrors |= SERIAL_ERROR_QUEUEOVERRUN;
+        }
+    }
+
+    ULONG bytesWritten = 0;
+    if (toWrite > 0) {
+        bytesWritten = GcomRingWrite(&pp->CompanionToCom,
+                                      (const PUCHAR)inputBuf,
+                                      toWrite);
+    }
+
+    if (bytesWritten > 0 || dropped) {
         /* Wake up pending COM-side reads. */
-        KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-            "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
-            bytesWritten));
-        if (pp->ComReadQueue) {
-            GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
+        if (bytesWritten > 0) {
+            KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
+                "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
+                bytesWritten));
+            if (pp->ComReadQueue) {
+                GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
+            }
         }
         WdfSpinLockRelease(pp->DataLock);
 
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, bytesWritten);
+        /*
+         * Report the *requested* length on success (even if some
+         * bytes were dropped by the policy) — the writer thinks
+         * its data got through; the reader sees the overflow flag.
+         */
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
 
-        /* Notify WaitCommEvent (EV_RXCHAR) on the COM side. */
-        GcomCheckWaitMask(pp, SERIAL_EV_RXCHAR);
+        /* Notify WaitCommEvent on the COM side. */
+        ULONG events = 0;
+        if (bytesWritten > 0) events |= SERIAL_EV_RXCHAR;
+        if (dropped)          events |= SERIAL_EV_ERR;
+        if (events) {
+            GcomCheckWaitMask(pp, events);
+        }
     } else {
-        /* Ring buffer full — pend the write. */
+        /* Ring buffer full *and* no drop policy — pend the write. */
         st = WdfRequestForwardToIoQueue(Request, pp->CompWriteQueue);
         WdfSpinLockRelease(pp->DataLock);
 
@@ -539,6 +582,65 @@ GcomCompEvtIoctl(
                 GcomCheckWaitMask(pp, events);
             }
 
+            WdfRequestComplete(Request, STATUS_SUCCESS);
+        } else {
+            WdfRequestComplete(Request, status);
+        }
+        return;
+    }
+
+    /* ── Inject RX errors (for testing) ─────────────────────── */
+
+    case IOCTL_GCOM_INJECT_RX_ERRORS:
+    {
+        PGCOM_INJECT_ERRORS input;
+        status = WdfRequestRetrieveInputBuffer(
+            Request, sizeof(GCOM_INJECT_ERRORS),
+            (PVOID*)&input, NULL
+        );
+        if (NT_SUCCESS(status)) {
+            ULONG errorMask = input->ErrorMask;
+            ULONG fireEventMask = input->FireEventMask;
+
+            /*
+             * Latch the error bits.  Real hardware OR-s new LSR error
+             * bits into the existing latched state until a read clears
+             * them — we mirror that.
+             */
+            WdfSpinLockAcquire(pp->DataLock);
+            pp->PendingErrors |= errorMask;
+            WdfSpinLockRelease(pp->DataLock);
+
+            /*
+             * Optionally fire WaitCommEvent.  Caller decides which
+             * events apply (typically EV_ERR always; EV_BREAK iff
+             * SERIAL_ERROR_BREAK was injected); we just mask against
+             * the COM side's current wait mask.
+             */
+            if (fireEventMask) {
+                GcomCheckWaitMask(pp, fireEventMask);
+            }
+
+            WdfRequestComplete(Request, STATUS_SUCCESS);
+        } else {
+            WdfRequestComplete(Request, status);
+        }
+        return;
+    }
+
+    /* ── Set RX drop policy (for testing overrun) ──────────── */
+
+    case IOCTL_GCOM_SET_DROP_POLICY:
+    {
+        PGCOM_SET_DROP_POLICY input;
+        status = WdfRequestRetrieveInputBuffer(
+            Request, sizeof(GCOM_SET_DROP_POLICY),
+            (PVOID*)&input, NULL
+        );
+        if (NT_SUCCESS(status)) {
+            WdfSpinLockAcquire(pp->DataLock);
+            pp->MaxRxQueued = input->MaxRxQueued;
+            WdfSpinLockRelease(pp->DataLock);
             WdfRequestComplete(Request, STATUS_SUCCESS);
         } else {
             WdfRequestComplete(Request, status);

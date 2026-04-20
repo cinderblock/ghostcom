@@ -1035,6 +1035,15 @@ GcomComEvtIoctl(
             WdfSpinLockAcquire(pp->DataLock);
             ss->AmountInInQueue = GcomRingReadAvailable(&pp->CompanionToCom);
             ss->AmountInOutQueue = GcomRingReadAvailable(&pp->ComToCompanion);
+            /*
+             * Deliver latched error bits and clear them — matches
+             * real hardware semantics (LSR errors cleared by read).
+             * We use SERIAL_STATUS.Errors, which ReadFile() surfaces
+             * to Win32 apps via ClearCommError(COMSTAT.Errors).
+             */
+            ss->Errors = pp->PendingErrors;
+            pp->PendingErrors = 0;
+            /* SERIAL_STATUS.EofReceived / WaitForImmediate left zero. */
             WdfSpinLockRelease(pp->DataLock);
             WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS,
                                               sizeof(SERIAL_STATUS));
