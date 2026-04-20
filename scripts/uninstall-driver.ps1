@@ -80,10 +80,15 @@ if ($oemInfs.Count -gt 0) {
     Write-Host "  (no driver packages found)" -ForegroundColor Gray
 }
 
-# ── Delete the service ─────────────────────────────────────────
-
-Write-Host "Deleting service..." -ForegroundColor Yellow
-sc.exe delete GhostCOM 2>&1 | Out-Null
+# ── DO NOT delete the service ──────────────────────────────────
+#
+# `sc.exe delete` on a PnP-managed kernel driver marks the service
+# for deletion but can't actually stop it (1052: "control not valid").
+# The zombie service then blocks all future installs until reboot.
+#
+# pnputil /delete-driver /uninstall already unbinds the service from
+# the device — the service registry key is cleaned up by PnP when
+# the driver package is removed. No manual `sc delete` needed.
 
 Write-Host ""
 Write-Host "Driver uninstalled." -ForegroundColor Green
