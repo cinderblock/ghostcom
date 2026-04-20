@@ -141,6 +141,57 @@ pub struct GcomSetSignals {
     pub rts_state: u32, // BOOLEAN as u32
 }
 
+/// Payload for "inject RX errors".
+///
+/// `error_mask` is OR-ed of `SERIAL_ERROR_*` bits; it's latched into the
+/// port pair's pending-errors field and consumed by the COM side's next
+/// `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`.
+///
+/// `fire_event_mask` is OR-ed of `SERIAL_EV_*` bits to additionally fire
+/// via `WaitCommEvent`; typically `SERIAL_EV_ERR` and/or `SERIAL_EV_BREAK`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GcomInjectErrors {
+    pub error_mask: u32,
+    pub fire_event_mask: u32,
+}
+
+/// Payload for "set RX drop policy".
+///
+/// `max_rx_queued` caps the companion→COM ring fill level; overflow is
+/// dropped silently from the writer's perspective but latches
+/// `SERIAL_ERROR_QUEUEOVERRUN` + fires `SERIAL_EV_ERR` for the reader.
+/// 0 disables the policy (default — blocking backpressure).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GcomSetDropPolicy {
+    pub max_rx_queued: u32,
+}
+
+// ── SERIAL_ERROR_* bit definitions (from ntddser.h) ──────────────
+//
+// Mirrored here so Linux/macOS backends can surface the same error
+// taxonomy without depending on a Windows header. Values match the
+// Windows kernel's SERIAL_ERROR_* constants exactly.
+
+pub const SERIAL_ERROR_BREAK: u32 = 0x0010;
+pub const SERIAL_ERROR_FRAMING: u32 = 0x0008;
+pub const SERIAL_ERROR_OVERRUN: u32 = 0x0002;
+pub const SERIAL_ERROR_QUEUEOVERRUN: u32 = 0x0001;
+pub const SERIAL_ERROR_PARITY: u32 = 0x0004;
+
+// ── SERIAL_EV_* bit definitions (from ntddser.h) ─────────────────
+
+pub const SERIAL_EV_RXCHAR: u32 = 0x0001;
+pub const SERIAL_EV_RXFLAG: u32 = 0x0002;
+pub const SERIAL_EV_TXEMPTY: u32 = 0x0004;
+pub const SERIAL_EV_CTS: u32 = 0x0008;
+pub const SERIAL_EV_DSR: u32 = 0x0010;
+pub const SERIAL_EV_RLSD: u32 = 0x0020;
+pub const SERIAL_EV_BREAK: u32 = 0x0040;
+pub const SERIAL_EV_ERR: u32 = 0x0080;
+pub const SERIAL_EV_RING: u32 = 0x0100;
+
 // ── ChangedMask bit definitions ──────────────────────────────────
 
 pub const GCOM_CHANGED_BAUD: u32 = 0x0001;

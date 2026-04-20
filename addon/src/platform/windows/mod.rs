@@ -259,6 +259,45 @@ impl PortBackend for WindowsBackend {
         Ok(())
     }
 
+    // ── Error injection (testing) ────────────────────────────────
+
+    fn inject_rx_errors(
+        companion: Self::Handle,
+        error_mask: u32,
+        fire_event_mask: u32,
+    ) -> napi::Result<()> {
+        let payload = GcomInjectErrors {
+            error_mask,
+            fire_event_mask,
+        };
+
+        sync_ioctl_on_overlapped(
+            companion.raw(),
+            IOCTL_GCOM_INJECT_RX_ERRORS,
+            &payload as *const _ as *const u8,
+            mem::size_of::<GcomInjectErrors>() as u32,
+            std::ptr::null_mut(),
+            0,
+        )?;
+
+        Ok(())
+    }
+
+    fn set_drop_policy(companion: Self::Handle, max_rx_queued: u32) -> napi::Result<()> {
+        let payload = GcomSetDropPolicy { max_rx_queued };
+
+        sync_ioctl_on_overlapped(
+            companion.raw(),
+            IOCTL_GCOM_SET_DROP_POLICY,
+            &payload as *const _ as *const u8,
+            mem::size_of::<GcomSetDropPolicy>() as u32,
+            std::ptr::null_mut(),
+            0,
+        )?;
+
+        Ok(())
+    }
+
     // ── Per-thread I/O contexts ──────────────────────────────────
 
     fn new_io_context() -> napi::Result<Self::IoContext> {

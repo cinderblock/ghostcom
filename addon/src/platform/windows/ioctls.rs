@@ -53,3 +53,14 @@ pub const IOCTL_GCOM_GET_SIGNALS: u32 =
 /// COM side through null-modem crossover.
 pub const IOCTL_GCOM_SET_SIGNALS: u32 =
     ctl_code(GCOM_DEVICE_TYPE, 0x812, METHOD_BUFFERED, FILE_WRITE_ACCESS);
+
+/// Latch RX error bits that the COM side will see on its next
+/// `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`, and optionally
+/// fire `SERIAL_EV_*` events via `WaitCommEvent`.
+pub const IOCTL_GCOM_INJECT_RX_ERRORS: u32 =
+    ctl_code(GCOM_DEVICE_TYPE, 0x813, METHOD_BUFFERED, FILE_WRITE_ACCESS);
+
+/// Configure the RX drop policy — cap bytes queued for the COM side
+/// and drop + latch `SERIAL_ERROR_QUEUEOVERRUN` on overflow.
+pub const IOCTL_GCOM_SET_DROP_POLICY: u32 =
+    ctl_code(GCOM_DEVICE_TYPE, 0x814, METHOD_BUFFERED, FILE_WRITE_ACCESS);

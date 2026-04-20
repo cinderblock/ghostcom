@@ -105,6 +105,29 @@ impl NativePort {
         Backend::set_signals(self.handle, dtr, rts)
     }
 
+    /// Inject RX errors that the COM-side app will observe on its next
+    /// `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`.
+    ///
+    /// `error_mask` uses `SERIAL_ERROR_*` bits:
+    ///   BREAK = 0x10, FRAMING = 0x08, PARITY = 0x04,
+    ///   OVERRUN = 0x02 (UART FIFO), QUEUEOVERRUN = 0x01 (driver queue).
+    ///
+    /// `fire_event_mask` uses `SERIAL_EV_*` bits to additionally fire
+    /// via `WaitCommEvent`; typically `SERIAL_EV_ERR` (0x80) and/or
+    /// `SERIAL_EV_BREAK` (0x40). Pass 0 to only latch without waking.
+    #[napi]
+    pub fn inject_rx_errors(&self, error_mask: u32, fire_event_mask: u32) -> Result<()> {
+        Backend::inject_rx_errors(self.handle, error_mask, fire_event_mask)
+    }
+
+    /// Cap the bytes the companion→COM ring may hold. Writes past this
+    /// cap drop the excess + latch `SERIAL_ERROR_QUEUEOVERRUN` + fire
+    /// `SERIAL_EV_ERR`. Pass 0 to disable (default — blocking backpressure).
+    #[napi]
+    pub fn set_drop_policy(&self, max_rx_queued: u32) -> Result<()> {
+        Backend::set_drop_policy(self.handle, max_rx_queued)
+    }
+
     /// Stop signal notifications.
     #[napi]
     pub fn shutdown_signals(&mut self) {

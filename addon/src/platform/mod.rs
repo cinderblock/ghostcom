@@ -171,6 +171,28 @@ pub trait PortBackend {
     /// crossover these appear on the COM side as DSR+DCD / CTS.
     fn set_signals(companion: Self::Handle, dtr: bool, rts: bool) -> napi::Result<()>;
 
+    // ── Error injection (testing) ────────────────────────────────
+
+    /// Latch RX error bits for the COM-side app to observe on its next
+    /// `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`, and optionally
+    /// fire `SERIAL_EV_*` events via `WaitCommEvent`.
+    ///
+    /// `error_mask` uses the `SERIAL_ERROR_*` constants from [`crate::wire`].
+    /// `fire_event_mask` uses the `SERIAL_EV_*` constants. Pass 0 for
+    /// `fire_event_mask` to only latch the error bits without waking any
+    /// `WaitCommEvent` waiter.
+    fn inject_rx_errors(
+        companion: Self::Handle,
+        error_mask: u32,
+        fire_event_mask: u32,
+    ) -> napi::Result<()>;
+
+    /// Cap the bytes the companion→COM ring may hold. Writes past this
+    /// cap are dropped silently from the writer's side but latch
+    /// `SERIAL_ERROR_QUEUEOVERRUN` + fire `SERIAL_EV_ERR` for the reader.
+    /// 0 disables the cap (default — blocking backpressure).
+    fn set_drop_policy(companion: Self::Handle, max_rx_queued: u32) -> napi::Result<()>;
+
     // ── Per-thread I/O contexts ──────────────────────────────────
 
     /// Create a per-thread I/O context for the blocking operations.
