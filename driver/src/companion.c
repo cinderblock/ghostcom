@@ -221,7 +221,7 @@ GcomCompanionCreate(
 
     WCHAR symLinkBuf[64];
     RtlStringCbPrintfW(symLinkBuf, sizeof(symLinkBuf),
-                       L"\\DosDevices\\GCOM%lu",
+                       L"\\GLOBAL??\\GCOM%lu",
                        PortPair->CompanionIndex);
 
     PortPair->CompSymLink.Buffer = (PWCHAR)ExAllocatePool2(

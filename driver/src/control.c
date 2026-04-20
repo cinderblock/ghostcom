@@ -15,7 +15,7 @@
 /* ── Symbolic link for the control device ─────────────────────── */
 
 static const WCHAR ControlDeviceNameBuf[] = L"\\Device\\GCOMControl";
-static const WCHAR ControlSymLinkBuf[] = L"\\DosDevices\\GCOMControl";
+static const WCHAR ControlSymLinkBuf[] = L"\\GLOBAL??\\GCOMControl";
 
 /*
  * Module-level pointer to the FDO device context.

@@ -62,7 +62,7 @@ GcomFindFreePortNumber(
          * is a best-effort check. */
         WCHAR dosName[64];
         RtlStringCbPrintfW(dosName, sizeof(dosName),
-                           L"\\DosDevices\\COM%lu", candidate);
+                           L"\\GLOBAL??\\COM%lu", candidate);
         UNICODE_STRING dosNameStr;
         RtlInitUnicodeString(&dosNameStr, dosName);
 
@@ -86,7 +86,7 @@ GcomFindFreePortNumber(
         RtlStringCbPrintfW(devName, sizeof(devName),
                            L"\\Device\\GCOMSerial%lu", candidate);
         RtlStringCbPrintfW(compName, sizeof(compName),
-                           L"\\DosDevices\\GCOM%lu", candidate);
+                           L"\\GLOBAL??\\GCOM%lu", candidate);
 
         UNICODE_STRING devStr, compStr;
         RtlInitUnicodeString(&devStr, devName);
@@ -172,7 +172,7 @@ GcomPortPairCreate(
         WCHAR dosName[64];
         UNICODE_STRING dosNameStr;
         RtlStringCbPrintfW(dosName, sizeof(dosName),
-                           L"\\DosDevices\\COM%lu", RequestedPortNumber);
+                           L"\\GLOBAL??\\COM%lu", RequestedPortNumber);
         RtlInitUnicodeString(&dosNameStr, dosName);
 
         OBJECT_ATTRIBUTES objAttr;

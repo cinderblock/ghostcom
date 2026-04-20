@@ -228,7 +228,7 @@ GcomComPortCreate(
 
     WCHAR symLinkBuf[64];
     RtlStringCbPrintfW(symLinkBuf, sizeof(symLinkBuf),
-                       L"\\DosDevices\\COM%lu", PortNumber);
+                       L"\\GLOBAL??\\COM%lu", PortNumber);
 
     PortPair->ComSymLink.Buffer = (PWCHAR)ExAllocatePool2(
         POOL_FLAG_NON_PAGED, sizeof(symLinkBuf), GCOM_POOL_TAG);

@@ -91,8 +91,8 @@ typedef struct _GCOM_PORT_PAIR {
     WDFDEVICE            PnpPdo;           /* Shadow PDO for Device Manager visibility */
 
     /* Symbolic link names */
-    UNICODE_STRING       ComSymLink;       /* \\DosDevices\\COM<N> */
-    UNICODE_STRING       CompSymLink;      /* \\DosDevices\\GCOM<N> */
+    UNICODE_STRING       ComSymLink;       /* \\GLOBAL??\\COM<N> */
+    UNICODE_STRING       CompSymLink;      /* \\GLOBAL??\\GCOM<N> */
 
     /* Open state */
     volatile LONG        ComSideOpen;
