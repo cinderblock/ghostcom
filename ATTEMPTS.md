@@ -561,7 +561,7 @@ Diagnostics confirm it works:
 - Device Manager shows: **GhostCOM Virtual Serial Port (COM10)**
 - `Get-PnpDevice -Class Ports` returns FriendlyName matching port #.
 
-### Gotcha — service marked-for-delete
+### Gotcha — service marked-for-delete (CRITICAL — keep hitting this)
 
 After `uninstall-driver.ps1` runs `sc delete GhostCOM` while the driver
 is still bound to a devnode, the service enters "marked for delete"
@@ -570,6 +570,11 @@ binary — the old image stays in memory, new diagnostics don't appear.
 **A reboot is required** to flush marked-for-delete before the v0.48
 binary actually runs. Event ID 20003 with status 1072 in the System
 log is the tell.
+
+**RULE**: NEVER call `sc.exe delete GhostCOM`. It ALWAYS creates a
+zombie. Use `pnputil /remove-device` + `pnputil /delete-driver /uninstall`
+instead. The `uninstall-driver.ps1` script already knows this (see its
+comments). If you accidentally create a zombie, a reboot is the ONLY fix.
 
 ### Gotcha — second INF (ghostcom-port.inf)
 
