@@ -110,10 +110,13 @@ Write-Host "Building driver..." -ForegroundColor Green
 $buildDir = Join-Path $driverDir "build\$Platform\$Configuration"
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 
+# Trailing backslash before the closing quote escapes it, so the next
+# argument gets swallowed into OutDir. Use a doubled backslash or pass
+# without a trailing slash. MSBuild adds the separator itself.
 & $msbuild $projectFile `
     /p:Configuration=$Configuration `
     /p:Platform=$Platform `
-    /p:OutDir="$buildDir\" `
+    "/p:OutDir=$buildDir\\" `
     /v:minimal
 
 if ($LASTEXITCODE -ne 0) {
