@@ -162,8 +162,9 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_DEVICE_CTX, GcomGetDeviceContext)
 /* ── Per-device context for COM / companion devices ──────────── */
 
 typedef struct _GCOM_PORT_DEVICE_CTX {
-    PGCOM_PORT_PAIR  PortPair;
-    BOOLEAN          IsComSide;     /* TRUE = COM, FALSE = companion */
+    PGCOM_PORT_PAIR    PortPair;
+    PGCOM_DEVICE_CTX   DevCtx;       /* Back-pointer for auto-cleanup */
+    BOOLEAN            IsComSide;    /* TRUE = COM, FALSE = companion */
 } GCOM_PORT_DEVICE_CTX, *PGCOM_PORT_DEVICE_CTX;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_PORT_DEVICE_CTX, GcomGetPortDeviceContext)
@@ -264,6 +265,13 @@ NTSTATUS GcomPortPairCreate(
 );
 
 VOID GcomPortPairDestroy(
+    _In_ PGCOM_DEVICE_CTX DevCtx,
+    _In_ PGCOM_PORT_PAIR PortPair
+);
+
+/* Deferred destroy — called from EvtFileClose to avoid
+ * deleting the device that's currently processing the close. */
+VOID GcomScheduleDeferredDestroy(
     _In_ PGCOM_DEVICE_CTX DevCtx,
     _In_ PGCOM_PORT_PAIR PortPair
 );

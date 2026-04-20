@@ -653,6 +653,74 @@ GcomCheckWaitMask(
 
 /* ── Reference counting ──────────────────────────────────────── */
 
+/* ── Deferred destroy (from EvtFileClose) ─────────────────────── */
+
+/*
+ * Context for the deferred destroy work item.
+ * We cannot call GcomPortPairDestroy from EvtFileClose because
+ * it would delete the device whose file close is being processed.
+ */
+typedef struct _GCOM_DEFERRED_DESTROY_CTX {
+    PGCOM_DEVICE_CTX DevCtx;
+    PGCOM_PORT_PAIR  PortPair;
+} GCOM_DEFERRED_DESTROY_CTX, *PGCOM_DEFERRED_DESTROY_CTX;
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_DEFERRED_DESTROY_CTX, GcomGetDeferredDestroyContext)
+
+static VOID
+GcomDeferredDestroyWorkItem(
+    _In_ WDFWORKITEM WorkItem
+)
+{
+    PGCOM_DEFERRED_DESTROY_CTX ctx = GcomGetDeferredDestroyContext(WorkItem);
+
+    TraceEvents(0, 0, "Deferred destroy firing for COM%lu",
+                ctx->PortPair->PortNumber);
+
+    GcomPortPairDestroy(ctx->DevCtx, ctx->PortPair);
+
+    /* WorkItem is auto-deleted because we parented it to FdoDevice. */
+}
+
+VOID
+GcomScheduleDeferredDestroy(
+    _In_ PGCOM_DEVICE_CTX DevCtx,
+    _In_ PGCOM_PORT_PAIR PortPair
+)
+{
+    NTSTATUS status;
+    WDF_WORKITEM_CONFIG workItemConfig;
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDFWORKITEM workItem;
+
+    TraceEvents(0, 0, "Scheduling deferred destroy for COM%lu",
+                PortPair->PortNumber);
+
+    WDF_WORKITEM_CONFIG_INIT(&workItemConfig, GcomDeferredDestroyWorkItem);
+    workItemConfig.AutomaticSerialization = FALSE;
+
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, GCOM_DEFERRED_DESTROY_CTX);
+    attributes.ParentObject = DevCtx->FdoDevice;
+
+    status = WdfWorkItemCreate(&workItemConfig, &attributes, &workItem);
+    if (!NT_SUCCESS(status)) {
+        TraceEvents(0, 0, "Failed to create deferred destroy work item: 0x%08X",
+                    status);
+        /* Fall back: just mark inactive. healZombies will clean up. */
+        InterlockedExchange(&PortPair->Active, FALSE);
+        return;
+    }
+
+    PGCOM_DEFERRED_DESTROY_CTX ctx = GcomGetDeferredDestroyContext(workItem);
+    ctx->DevCtx = DevCtx;
+    ctx->PortPair = PortPair;
+
+    WdfWorkItemEnqueue(workItem);
+}
+
+
+/* ── Ref counting ─────────────────────────────────────────────── */
+
 VOID
 GcomPortPairAddRef(
     _In_ PGCOM_PORT_PAIR PortPair

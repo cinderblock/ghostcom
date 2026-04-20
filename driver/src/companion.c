@@ -79,7 +79,36 @@ GcomCompEvtFileClose(
      */
     if (pp->Active) {
         InterlockedExchange(&pp->CompanionSideOpen, 0);
-        TraceEvents(0, 0, "GCOM%lu closed", pp->CompanionIndex);
+        TraceEvents(0, 0, "GCOM%lu closed — scheduling auto-destroy", pp->CompanionIndex);
+
+        /*
+         * Auto-destroy: the companion handle is the ownership token.
+         * When it closes (process exit, crash, or explicit close),
+         * tear down the entire port pair.
+         *
+         * IMPORTANT: We cannot call GcomPortPairDestroy inline here
+         * because it calls WdfObjectDelete on the companion device,
+         * and we're currently inside that device's EvtFileClose
+         * callback — that would be a use-after-free / WDF_VIOLATION.
+         *
+         * Instead, destroy via the control device IOCTL path by
+         * marking the port for deferred cleanup. The next operation
+         * (or the SelfManagedIoCleanup on driver unload) will
+         * clean it up. For immediate cleanup, we use a WDF work item.
+         */
+        WDFDEVICE compDevice = WdfFileObjectGetDevice(FileObject);
+        PGCOM_PORT_DEVICE_CTX portDevCtx = GcomGetPortDeviceContext(compDevice);
+        if (portDevCtx->DevCtx) {
+            /* Schedule deferred destruction via the control device IOCTL.
+             * We reuse destroyPort from user-mode for the actual teardown,
+             * but from EvtFileClose we need to do it asynchronously.
+             *
+             * Simplest safe approach: just mark it inactive and let
+             * the next createPort with healZombies clean it up, OR
+             * use a system work item for deferred destroy.
+             */
+            GcomScheduleDeferredDestroy(portDevCtx->DevCtx, pp);
+        }
     }
 
     /* Drop the reference taken in FileCreate. */
@@ -168,6 +197,7 @@ GcomCompanionCreate(
     /* Store port pair reference. */
     PGCOM_PORT_DEVICE_CTX portDevCtx = GcomGetPortDeviceContext(compDevice);
     portDevCtx->PortPair = PortPair;
+    portDevCtx->DevCtx = DevCtx;
     portDevCtx->IsComSide = FALSE;
 
     PortPair->CompanionDevice = compDevice;

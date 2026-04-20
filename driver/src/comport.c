@@ -174,6 +174,7 @@ GcomComPortCreate(
     /* Store port pair reference in the device context. */
     PGCOM_PORT_DEVICE_CTX portDevCtx = GcomGetPortDeviceContext(comDevice);
     portDevCtx->PortPair = PortPair;
+    portDevCtx->DevCtx = DevCtx;
     portDevCtx->IsComSide = TRUE;
 
     PortPair->ComDevice = comDevice;
