@@ -907,3 +907,67 @@ Failing tests that are **not** caused by this fix and predate it:
   node-phase serialport-pkg file (`EISDIR 'C:\\Users\\camer\\git\\Personal'`).
 
 ---
+
+## 2026-04-21 — Secondary destroy-path races (v0.49.1.4)
+
+Post-fix audit of the v0.49.1.3 CAS/refcount landing surfaced two
+more destroy-path races. Both are the same class of bug as the
+original (pointer-held-without-ref across an async window), and both
+are fixed in the same commit.
+
+### Race A — IOCTL_GCOM_DESTROY_PORT held a bare pointer
+
+`control.c:GcomHandleDestroyPort` atomically removed the port from the
+table under `PortTableLock`, released the lock, then called
+`InterlockedExchange(&portPair->Active, FALSE)` + `GcomPortPairDestroy`
+on the bare pointer. If a deferred-destroy work item (scheduled earlier
+by a companion `EvtFileClose`) fired between the lock release and our
+Destroy call, the work item would:
+1. Win the CAS latch (`Destroying=0→1`) that the v0.49.1.3 fix added.
+2. Run full teardown, dropping the creation reference (→ ref=1,
+   still held by the work item).
+3. Return from Destroy, run its own Release (→ ref=0, **struct freed**).
+
+Then the IOCTL thread resumes and touches a freed struct. Driver
+Verifier special-pool would flag this as a BSOD.
+
+Reachable by the exact `robustness.test.ts` pattern
+(`port.close()` → `native.destroyPort(companionIndex)`), which is why
+those tests see `STATUS_NOT_FOUND` more often than a crash — the
+opposite ordering (deferred wins the PortTableLock race, IOCTL sees
+an empty slot) is the common outcome. But both orderings are valid.
+
+### Race B — `GcomEvtSelfManagedIoCleanup` held bare pointers in `toDestroy[]`
+
+Exact same shape on the unload path: snapshots all active ports into a
+local array under the lock, releases the lock, iterates and calls
+Destroy with no refs held. If any queued deferred-destroy work items
+are still pending and one fires before we loop over `toDestroy[]`, it
+can free the struct under us.
+
+### Fix (v0.49.1.4)
+
+Both sites now AddRef inside the PortTableLock section and Release
+after `GcomPortPairDestroy` returns. Mechanical change, same pattern
+as `GcomScheduleDeferredDestroy` in v0.49.1.3.
+
+Also tightened `GcomPortPairDestroy` queue-handle NULLs: the
+`SignalWaitQueue` / `WaitMaskQueue` stores were already under
+`SignalLock`, but `ComReadQueue` / `ComWriteQueue` / `CompReadQueue`
+/ `CompWriteQueue` were stored bare. Readers (`GcomComEvtRead` /
+`GcomComEvtWrite`) hold `DataLock` when using these handles, so the
+stores now go under `DataLock` too. x64 aligned pointer writes are
+atomic so this wasn't an active hazard, but keeping the
+reader/writer lock pairing consistent is cheap correctness.
+
+### Verification
+Test suite run with v0.49.1.4 loaded (Driver Verifier active):
+- `e2e.test.ts` — 8/8 pass
+- `compat.test.ts` — 5/5 pass
+- `port-selection.test.ts` — 3/3 pass
+- `suite-hygiene.test.ts` — 1/1 pass (no leaked ports)
+- No BSOD, no new regressions vs v0.49.1.3. Same pre-existing
+  failures as v0.49.1.3 (robustness 4, error-injection 9,
+  serialport-pkg upstream regression, run-tests.ts path bug).
+
+---

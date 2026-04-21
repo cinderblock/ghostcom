@@ -615,12 +615,25 @@ GcomEvtSelfManagedIoCleanup(
 
     TraceEvents(0, 0, "SelfManagedIoCleanup — destroying all port pairs");
 
-    /* Tear down all active port pairs on driver stop/unload. */
+    /*
+     * Tear down all active port pairs on driver stop/unload.
+     *
+     * Under the PortTableLock we snapshot the live entries into a local
+     * array AND take an extra reference on each.  The reference guards
+     * against a deferred-destroy work item (parented to the FDO, queued
+     * earlier by a companion EvtFileClose) that could fire between our
+     * lock release and the Destroy call below — the work item would
+     * win the CAS latch, tear the port down, and drop the creation
+     * reference, freeing the struct under our toDestroy[] pointer.
+     *
+     * Matching Release follows each Destroy call.
+     */
     WdfWaitLockAcquire(devCtx->PortTableLock, NULL);
     PGCOM_PORT_PAIR toDestroy[GCOM_MAX_PORTS];
     ULONG destroyCount = 0;
     for (ULONG i = 0; i < GCOM_MAX_PORTS; i++) {
         if (GCOM_PORT_IS_VALID(devCtx->Ports[i]) && devCtx->Ports[i]->Active) {
+            GcomPortPairAddRef(devCtx->Ports[i]);
             toDestroy[destroyCount++] = devCtx->Ports[i];
             devCtx->Ports[i] = NULL;
             devCtx->PortCount--;
@@ -631,6 +644,7 @@ GcomEvtSelfManagedIoCleanup(
     for (ULONG i = 0; i < destroyCount; i++) {
         InterlockedExchange(&toDestroy[i]->Active, FALSE);
         GcomPortPairDestroy(devCtx, toDestroy[i]);
+        GcomPortPairRelease(toDestroy[i]);
     }
 
     /*

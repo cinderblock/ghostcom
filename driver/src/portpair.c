@@ -423,19 +423,30 @@ GcomPortPairDestroy(
     }
 
     /*
-     * NULL out queue handles under SignalLock BEFORE deleting devices.
-     * This prevents GcomSignalChanged / GcomCheckWaitMask from using
-     * stale queue handles if they're running concurrently on another CPU.
+     * NULL out queue handles under their respective locks BEFORE deleting
+     * devices.  This prevents GcomSignalChanged / GcomCheckWaitMask /
+     * GcomDrainRingToReads / GcomDrainWritesToRing from using stale
+     * queue handles if they're running concurrently on another CPU.
+     *
+     * Signal-side queues are protected by SignalLock; read/write queues
+     * are read by EvtRead/EvtWrite under DataLock, so the stores must
+     * be made under DataLock to pair correctly with those readers.
+     * (Aligned pointer stores on x64 are atomic, so this is mostly a
+     * belt-and-suspenders / correctness-under-any-memory-model guarantee
+     * rather than an x64 hazard, but keeping the pairing consistent
+     * also documents the invariant for anyone reading the code.)
      */
     WdfSpinLockAcquire(PortPair->SignalLock);
     PortPair->SignalWaitQueue = NULL;
     PortPair->WaitMaskQueue = NULL;
     WdfSpinLockRelease(PortPair->SignalLock);
 
+    WdfSpinLockAcquire(PortPair->DataLock);
     PortPair->ComReadQueue = NULL;
     PortPair->ComWriteQueue = NULL;
     PortPair->CompReadQueue = NULL;
     PortPair->CompWriteQueue = NULL;
+    WdfSpinLockRelease(PortPair->DataLock);
 
     /*
      * Delete the COM port and companion WDFDEVICE objects.

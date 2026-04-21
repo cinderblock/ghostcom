@@ -207,6 +207,19 @@ GcomHandleDestroyPort(
             DevCtx->Ports[i]->Active)
         {
             portPair = DevCtx->Ports[i];
+            /*
+             * AddRef before releasing the table lock.  The pp's creation
+             * reference is dropped by GcomPortPairDestroy; if a concurrent
+             * deferred-destroy work item (scheduled by an earlier companion
+             * handle close) wins the CAS latch between our lock release
+             * and our Destroy call, it will tear down and free the struct.
+             * Without this reference, the subsequent
+             * InterlockedExchange(&portPair->Active, FALSE) + Destroy call
+             * below would touch freed memory.
+             *
+             * Matching Release lives at the end of this function.
+             */
+            GcomPortPairAddRef(portPair);
             DevCtx->Ports[i] = NULL;
             DevCtx->PortCount--;
             break;
@@ -226,6 +239,12 @@ GcomHandleDestroyPort(
 
     TraceEvents(0, 0, "Destroyed port pair: companion index %lu",
                 input->CompanionIndex);
+
+    /*
+     * Drop our extra reference.  If this was the last ref (i.e. no other
+     * deferred-destroy path was holding one), the struct is freed here.
+     */
+    GcomPortPairRelease(portPair);
 }
 
 
