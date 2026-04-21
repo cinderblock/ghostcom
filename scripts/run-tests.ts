@@ -39,6 +39,16 @@ const TESTS = [
   "tests/robustness.test.ts",
   "tests/port-selection.test.ts",
   "tests/error-injection.test.ts",
+  // Throughput coverage: sustained 1 MB/s and 10 MB/s in each direction
+  // plus bidirectional concurrency. Floor-asserted so regressions fail
+  // the suite. Runs before the scaling tests because it owns exactly
+  // one port at a time — a clean, predictable driver state to warm on.
+  "tests/throughput.test.ts",
+  // Port-scaling coverage: 10, 25, 50, and 64 (driver max) back-to-back
+  // creates, plus a probe that documents the current GCOM_MAX_PORTS cap.
+  // Run last of the custom tests so we know the driver's slot table is
+  // healthy before hammering it.
+  "tests/port-scaling.test.ts",
   // Bun × serialport regression tracker — expected to fail today
   // (uv_async_send from CreateThread doesn't wake Bun's loop; see
   // ISSUES.md). When Bun fixes it, these tests start passing and we
