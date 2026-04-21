@@ -12,7 +12,15 @@
  * After all files finish, the Allure report is regenerated.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, readdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 const TESTS = [
@@ -29,6 +37,12 @@ const TESTS = [
   "tests/serialport-pkg.bun.test.ts",
 ];
 
+/* Hygiene check — run separately at the very end so it catches leaks
+ * from both bun-test and node-test phases. Lives outside TESTS because
+ * the TESTS loop runs before the node-test loop; the hygiene file
+ * isn't fully populated until all other tests have completed. */
+const HYGIENE_TEST = "tests/suite-hygiene.test.ts";
+
 // Node × serialport — the "does it actually work?" suite, run under
 // `node --test` rather than `bun test`. Skipped gracefully when Node
 // is not on PATH so Bun-only machines keep working.
@@ -40,6 +54,48 @@ const ROOT = path.resolve(".");
 const RESULTS_DIR = path.join(ROOT, "allure-results");
 const REPORT_DIR  = path.join(ROOT, "allure-report");
 const ALLURE_PORT = 4040;
+
+/* Where we record per-file leak diffs; read by tests/suite-hygiene.test.ts. */
+const HYGIENE_FILE = path.join(RESULTS_DIR, ".hygiene-leaks.json");
+
+// ── Port-leak tracking ─────────────────────────────────────────
+
+interface PortSnap {
+  portNumber: number;
+  companionIndex: number;
+  comSideOpen: boolean;
+  companionSideOpen: boolean;
+}
+
+interface LeakEntry {
+  file: string;
+  leaks: PortSnap[];
+}
+
+function listPortsSafe(): PortSnap[] {
+  /* Called from this runner process, which loads the native addon.
+   * Guard against an uninstalled driver (isDriverAvailable → false) by
+   * returning an empty list — a missing driver isn't a hygiene
+   * problem, it's an environment problem that the test files
+   * themselves will surface. */
+  try {
+    const addonPath = path.resolve(ROOT, "addon", "ghostcom.node");
+    if (!existsSync(addonPath)) return [];
+    const require_ = createRequire(import.meta.url);
+    const n = require_(addonPath) as {
+      isDriverAvailable: () => boolean;
+      listPorts: () => PortSnap[];
+    };
+    if (!n.isDriverAvailable()) return [];
+    return n.listPorts();
+  } catch {
+    return [];
+  }
+}
+
+function keyOf(p: PortSnap): string {
+  return `${p.portNumber}/${p.companionIndex}`;
+}
 
 // ── Helpers ─────────────────────────────────────────────────────
 
@@ -141,11 +197,25 @@ if (existsSync(RESULTS_DIR)) {
   mkdirSync(RESULTS_DIR, { recursive: true });
 }
 
+// Start the per-file leak report fresh. The suite-hygiene test file
+// (last in TESTS) reads this later and asserts it's empty. Any user-
+// or previous-run ports that exist when the suite starts are captured
+// in the *per-file* pre-cleanup snapshot, so they never count as
+// leaks from any single file.
+writeFileSync(HYGIENE_FILE, "[]");
+
 // Run each test file.
 let totalFailed = 0;
+const leakReport: LeakEntry[] = [];
+
 for (const file of TESTS) {
   console.log(`\n── ${file} ──`);
   runCleanup();
+
+  /* Snapshot *after* cleanup — this is what the test file starts with.
+   * Any new entries when it finishes are attributable to this file. */
+  const preKeys = new Set(listPortsSafe().map(keyOf));
+
   const outFile = path.join(
     RESULTS_DIR,
     path.basename(file).replace(/\.ts$/, ".xml"),
@@ -173,6 +243,24 @@ for (const file of TESTS) {
      * can start fresh. */
     killOrphanBun();
   }
+
+  /* Diff the port list. Anything new (not in preKeys) is a leak from
+   * this file. The suite-hygiene test file (last in TESTS) creates no
+   * ports itself and only reads the accumulated report, so its own
+   * pre/post snapshot must match exactly — that's why we record the
+   * leak *before* doing any further cleanup or file runs. */
+  const postPorts = listPortsSafe();
+  const leaks = postPorts.filter(p => !preKeys.has(keyOf(p)));
+  if (leaks.length > 0) {
+    leakReport.push({ file, leaks });
+    /* Persist incrementally so the hygiene file runs against live
+     * data even if this runner is killed. */
+    writeFileSync(HYGIENE_FILE, JSON.stringify(leakReport, null, 2));
+    console.log(
+      `⚠ ${file} leaked ${leaks.length} port(s): ` +
+      leaks.map(l => `COM${l.portNumber}`).join(", "),
+    );
+  }
 }
 
 runCleanup();
@@ -198,6 +286,7 @@ if (!nodeExe) {
   for (const file of NODE_TESTS) {
     console.log(`\n── ${file} (node --test) ──`);
     runCleanup();
+    const preKeys = new Set(listPortsSafe().map(keyOf));
     const outFile = path.join(
       RESULTS_DIR,
       path.basename(file).replace(/\.(mjs|cjs|js|ts)$/, ".xml"),
@@ -208,16 +297,63 @@ if (!nodeExe) {
       totalFailed++;
       console.log(`(${file} exited with ${status})`);
     }
+    const postPorts = listPortsSafe();
+    const leaks = postPorts.filter(p => !preKeys.has(keyOf(p)));
+    if (leaks.length > 0) {
+      leakReport.push({ file, leaks });
+      writeFileSync(HYGIENE_FILE, JSON.stringify(leakReport, null, 2));
+      console.log(
+        `⚠ ${file} leaked ${leaks.length} port(s): ` +
+        leaks.map(l => `COM${l.portNumber}`).join(", "),
+      );
+    }
   }
   runCleanup();
+}
+
+// ── Hygiene check (always last) ─────────────────────────────────
+// Runs after the final runCleanup() above — so only true leaks (ports
+// that survived even the zombie sweep) would appear in HYGIENE_FILE at
+// this point. The test file reads that file and asserts it's empty.
+console.log(`\n── ${HYGIENE_TEST} ──`);
+{
+  const outFile = path.join(
+    RESULTS_DIR,
+    path.basename(HYGIENE_TEST).replace(/\.ts$/, ".xml"),
+  );
+  const r = spawnSync(
+    "bun",
+    [
+      "test",
+      HYGIENE_TEST,
+      "--timeout", "10000",
+      "--reporter=junit",
+      `--reporter-outfile=${outFile}`,
+    ],
+    {
+      stdio: "inherit",
+      shell: true,
+      timeout: 30_000,
+    },
+  );
+  if (r.status !== 0) {
+    totalFailed++;
+    console.log(`(${HYGIENE_TEST} exited with ${r.status})`);
+  }
 }
 
 // ── Summary ─────────────────────────────────────────────────────
 
 console.log(`\n── summary ──`);
-console.log(`bun test files run:  ${TESTS.length}`);
+console.log(`bun test files run:  ${TESTS.length} + hygiene`);
 console.log(`node test files run: ${nodeFilesRun}${nodeSkipped ? " (skipped — no node)" : ""}`);
 console.log(`test files with failures: ${totalFailed}`);
+if (leakReport.length > 0) {
+  console.log(`files that leaked ports:  ${leakReport.length}`);
+  for (const { file, leaks } of leakReport) {
+    console.log(`  ${file}: ${leaks.map(l => `COM${l.portNumber}`).join(", ")}`);
+  }
+}
 console.log(`results written to: ${RESULTS_DIR}`);
 
 // ── Always generate Allure report ───────────────────────────────
