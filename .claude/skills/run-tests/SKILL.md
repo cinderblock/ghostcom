@@ -87,19 +87,26 @@ What this does under the hood (see `scripts/run-tests.ts`):
    automatically).
 2. Wipes `allure-results/` (keeps `history/`).
 3. Writes `.current-run.json` as a breadcrumb.
-4. For each file in `TESTS`:
-   - Runs `tests/cleanup.js` (destroys zombies, spares live ports).
+4. Snapshots every pre-existing port into `GCOM_FOREIGN_PORTS` —
+   cleanup.js will spare these for the rest of the run, so the
+   developer's own virtual ports (or zombies from a prior crashed
+   run they want to inspect) aren't touched.
+5. For each file in `TESTS`:
+   - Runs `tests/cleanup.js` (destroys zombies this run created,
+     spares live ports AND pre-existing foreign ports).
    - Snapshots the current port list.
    - Updates breadcrumb with `currentFile`.
    - Runs the file under `bun test`, JUnit output to
      `allure-results/<file>.xml`.
-   - On non-zero exit: kills orphan bun processes.
+   - On non-zero exit: kills orphan bun processes that are
+     **descendants of the runner** (never unrelated bun.exe you
+     have open elsewhere).
    - Diffs the post-file port list against the snapshot → records
      leaks to `allure-results/.hygiene-leaks.json`.
-5. Runs `tests/suite-hygiene.test.ts` as the final check — it asserts
+6. Runs `tests/suite-hygiene.test.ts` as the final check — it asserts
    the leak file is empty.
-6. Deletes the breadcrumb.
-7. Regenerates the Allure report (served at `http://localhost:4040`).
+7. Deletes the breadcrumb.
+8. Regenerates the Allure report (served at `http://localhost:4040`).
 
 Expected: 23/23 core tests green (plus the known-failing
 serialport-pkg Bun regression tests, which track an upstream bug).

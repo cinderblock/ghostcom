@@ -128,30 +128,43 @@ function killOrphanBun() {
    * on \\.\GhostCOMControl, which prevents the next file from making
    * a clean start and causes cascading timeouts.
    *
-   * Exclusions:
-   *  - Our own bun (running this script) AND all ancestor bun
-   *    processes in our parent chain. `bun run test` invokes `bun run
-   *    scripts/run-tests.ts`, which is TWO bun.exe processes: an
-   *    outer wrapper that's blocked waiting on us, and us. Killing
-   *    the wrapper takes us down via the broken stdio pipe. Ask me
-   *    how I know.
-   *  - The Allure server bun (bound to ALLURE_PORT). */
+   * SAFETY: We kill ONLY bun.exe processes that are descendants of
+   * this runner (transitively: children, grandchildren, etc.). We
+   * never touch:
+   *  - Unrelated bun.exe processes the developer has running (editor,
+   *    other projects, parallel test runs in a different clone).
+   *  - The Allure server bun (not a descendant of ours — launched
+   *    from a scheduled task).
+   *  - Our own process or any ancestor (we're the root of the
+   *    descendant walk, so we can't appear in our own descendant set).
+   *
+   * Implementation: BFS from our PID down the ProcessId/ParentProcessId
+   * graph via Win32_Process, collect every descendant PID, then
+   * intersect with `bun` processes. PowerShell ≥5 has the needed
+   * cmdlets; no WMI legacy fallback.
+   *
+   * Why BFS and not a single WMI query: Win32_Process supports
+   * filtering by ParentProcessId but not transitive descendants, so
+   * we have to walk the tree ourselves. */
   const myPid = process.pid;
   spawnSync("powershell", [
     "-NoProfile", "-Command",
-    // Walk up the ancestor chain from our PID, collect every ancestor's
-    // PID into a hashtable. Then exclude any of those from the kill
-    // list, plus any bun listening on the Allure port.
-    `$ancestors = @{}; $cur = ${myPid}; ` +
-    `while ($cur -gt 0) { ` +
-    `  $ancestors[$cur] = $true; ` +
-    `  $p = Get-CimInstance Win32_Process -Filter "ProcessId=$cur" -ErrorAction SilentlyContinue; ` +
-    `  if (-not $p) { break } ` +
-    `  $cur = [int]$p.ParentProcessId ` +
+    `$descendants = @{}; ` +
+    `$queue = [System.Collections.Generic.Queue[int]]::new(); ` +
+    `$queue.Enqueue(${myPid}); ` +
+    `while ($queue.Count -gt 0) { ` +
+    `  $parent = $queue.Dequeue(); ` +
+    `  $children = Get-CimInstance Win32_Process -Filter "ParentProcessId=$parent" -ErrorAction SilentlyContinue; ` +
+    `  foreach ($c in $children) { ` +
+    `    $cid = [int]$c.ProcessId; ` +
+    `    if (-not $descendants.ContainsKey($cid)) { ` +
+    `      $descendants[$cid] = $true; ` +
+    `      $queue.Enqueue($cid) ` +
+    `    } ` +
+    `  } ` +
     `}; ` +
     `Get-Process bun -ErrorAction SilentlyContinue | ` +
-    `Where-Object { -not $ancestors.ContainsKey($_.Id) -and ` +
-    `(Get-NetTCPConnection -OwningProcess $_.Id -LocalPort ${ALLURE_PORT} -ErrorAction SilentlyContinue) -eq $null } | ` +
+    `Where-Object { $descendants.ContainsKey($_.Id) } | ` +
     `Stop-Process -Force -ErrorAction SilentlyContinue`,
   ], { stdio: "ignore" });
   sleepMs(500);
@@ -268,6 +281,31 @@ writeBreadcrumb(runState);
 // in the *per-file* pre-cleanup snapshot, so they never count as
 // leaks from any single file.
 writeFileSync(HYGIENE_FILE, "[]");
+
+// ── Foreign-port baseline ───────────────────────────────────────
+// Snapshot every port that exists right now, BEFORE any cleanup
+// runs. These are off-limits to cleanup.js for the rest of the
+// suite. They belong to one of:
+//  - the developer (an active virtual port they opened themselves),
+//  - a previous crashed run (zombie they may want to inspect), or
+//  - another test runner in a parallel clone (unlikely but possible).
+// In every case, destroying them out from under the owner is the
+// wrong default. cleanup.js already spared "in use" ports, but this
+// extends protection to the idle ones too.
+//
+// Propagation: written to an env var so every child
+// `bun run tests/cleanup.js` inherits the same list. Keyed by
+// companionIndex (stable per port while the port exists; never
+// reused for a different port).
+const baseline = listPortsSafe();
+const baselineIndices = baseline.map(p => p.companionIndex);
+process.env.GCOM_FOREIGN_PORTS = JSON.stringify(baselineIndices);
+if (baseline.length > 0) {
+  const names = baseline.map(p => `COM${p.portNumber}`).join(", ");
+  console.log(
+    `baseline: ${baseline.length} pre-existing port(s) spared from cleanup: ${names}`,
+  );
+}
 
 // Run each test file.
 let totalFailed = 0;
