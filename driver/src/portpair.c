@@ -235,6 +235,7 @@ GcomPortPairCreate(
     pp->CompanionIndex = companionIndex;
     InterlockedExchange(&pp->Active, TRUE);
     pp->RefCount = 1;
+    pp->Destroying = 0;    /* Single-shot teardown latch; see driver.h. */
 
     /* Initialize ring buffers. */
     status = GcomRingInit(&pp->ComToCompanion, GCOM_RING_BUFFER_SIZE);
@@ -346,6 +347,35 @@ GcomPortPairDestroy(
     _In_ PGCOM_PORT_PAIR PortPair
 )
 {
+    /*
+     * Single-shot teardown latch.  Two callers can legitimately try to
+     * destroy the same port pair concurrently:
+     *
+     *   1. IOCTL_GCOM_DESTROY_PORT from user mode — runs on the calling
+     *      thread inside GcomHandleDestroyPort.
+     *   2. A deferred-destroy work item queued by the companion's
+     *      EvtFileClose when the last companion handle is released.
+     *
+     * Both invoke GcomPortPairDestroy, which calls WdfObjectDelete on
+     * ComDevice/CompanionDevice.  The winner tears the WDFDEVICE down;
+     * the loser, without this latch, re-enters WdfObjectDelete on a
+     * WDFDEVICE whose underlying DEVICE_OBJECT is already freed — the
+     * classic `IoDeleteDevice(NULL)` BSOD we saw in ATTEMPTS.md
+     * (0x3B in nt!IoDeleteDevice+0xf, rcx=NULL, 2026-04-19 23:54).
+     *
+     * InterlockedCompareExchange atomically transitions 0→1.  Only the
+     * caller that observes the prior value of 0 proceeds; everyone else
+     * returns immediately.  This does NOT release the caller's reference
+     * on the port pair — ref-count ownership is the caller's concern
+     * (see GcomScheduleDeferredDestroy / GcomDeferredDestroyWorkItem).
+     */
+    if (InterlockedCompareExchange(&PortPair->Destroying, 1, 0) != 0) {
+        TraceEvents(0, 0,
+                    "Port pair destroy skipped (already in progress): COM%lu",
+                    PortPair->PortNumber);
+        return;
+    }
+
     TraceEvents(0, 0, "Port pair destroy starting: COM%lu", PortPair->PortNumber);
 
     /* Mark inactive so I/O callbacks bail out early. */
@@ -673,11 +703,26 @@ GcomDeferredDestroyWorkItem(
 )
 {
     PGCOM_DEFERRED_DESTROY_CTX ctx = GcomGetDeferredDestroyContext(WorkItem);
+    PGCOM_PORT_PAIR portPair = ctx->PortPair;
 
     TraceEvents(0, 0, "Deferred destroy firing for COM%lu",
-                ctx->PortPair->PortNumber);
+                portPair->PortNumber);
 
-    GcomPortPairDestroy(ctx->DevCtx, ctx->PortPair);
+    /*
+     * GcomPortPairDestroy is idempotent (single-shot latch via
+     * PortPair->Destroying); if the IOCTL path already won the race
+     * and ran teardown, this call returns immediately without touching
+     * WDFDEVICE objects whose DEVICE_OBJECTs have already been freed.
+     */
+    GcomPortPairDestroy(ctx->DevCtx, portPair);
+
+    /*
+     * Drop the reference taken in GcomScheduleDeferredDestroy.
+     * If this was the last reference, the struct is freed here.
+     * Read portPair->PortNumber above, before this call, because
+     * the struct may be freed by this Release.
+     */
+    GcomPortPairRelease(portPair);
 
     /* WorkItem is auto-deleted because we parented it to FdoDevice. */
 }
@@ -696,6 +741,19 @@ GcomScheduleDeferredDestroy(
     TraceEvents(0, 0, "Scheduling deferred destroy for COM%lu",
                 PortPair->PortNumber);
 
+    /*
+     * Take a reference on behalf of the pending work item.  Without
+     * this, an IOCTL-initiated GcomPortPairDestroy could race with our
+     * enqueue, drop the last reference, and free the struct before the
+     * work item fires — leaving ctx->PortPair dangling.
+     *
+     * The matching Release lives at the end of
+     * GcomDeferredDestroyWorkItem.  If WdfWorkItemCreate fails below,
+     * we drop this reference before returning (the work item will
+     * never run, so there's no one to Release it for us).
+     */
+    GcomPortPairAddRef(PortPair);
+
     WDF_WORKITEM_CONFIG_INIT(&workItemConfig, GcomDeferredDestroyWorkItem);
     workItemConfig.AutomaticSerialization = FALSE;
 
@@ -708,6 +766,8 @@ GcomScheduleDeferredDestroy(
                     status);
         /* Fall back: just mark inactive. healZombies will clean up. */
         InterlockedExchange(&PortPair->Active, FALSE);
+        /* Drop the reference we took for the work item that will never run. */
+        GcomPortPairRelease(PortPair);
         return;
     }
 

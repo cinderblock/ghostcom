@@ -822,16 +822,88 @@ before A's `= NULL` store became visible, so B re-enters
 `WdfObjectDelete` with the stale WDFDEVICE whose DEVICE_OBJECT is
 already gone.
 
-### Fix
-<!-- Fill in after the fix is in.
-     Likely shape: serialize the destroy path under PortPair->Lock, or
-     gate it with a single `Destroyed` flag set atomically before any
-     cleanup begins so the second caller bails out at the top. -->
+### Fix (v0.49.1.3, 2026-04-20)
 
-### Mitigation for now
-The test runner got all 7 Bun test files through cleanly. Only the
-Node-phase serialport-pkg test tripped this — consider skipping that
-file in CI until the race is fixed, or audit destroyPort IOCTL +
-EvtFileCleanup for mutual exclusion.
+Implemented the second shape the stub anticipated: a single-shot atomic
+latch that makes `GcomPortPairDestroy` idempotent, plus reference
+counting on the deferred-destroy path so the struct outlives whichever
+caller lost the race.
+
+**Changes** (`driver/src/driver.h`, `driver/src/portpair.c`):
+
+1. New `volatile LONG Destroying` field on `GCOM_PORT_PAIR` (placed at
+   the *end* of the struct so no existing field offsets change — other
+   `.c` files don't need to recompile against a moved layout).
+
+2. `GcomPortPairCreate` initialises `pp->Destroying = 0`.
+
+3. `GcomPortPairDestroy` gates its body on a single-shot CAS latch:
+   ```c
+   if (InterlockedCompareExchange(&PortPair->Destroying, 1, 0) != 0) {
+       TraceEvents(0, 0,
+           "Port pair destroy skipped (already in progress): COM%lu",
+           PortPair->PortNumber);
+       return;
+   }
+   ```
+   Only the caller that observes the prior 0 proceeds with teardown.
+   Every subsequent caller — whether IOCTL, deferred work item, or
+   `EvtSelfManagedIoCleanup` on driver unload — returns immediately
+   without touching the WDFDEVICEs.
+
+4. `GcomScheduleDeferredDestroy` now takes a reference before
+   `WdfWorkItemCreate`. Without it, an IOCTL-initiated destroy could
+   win the race, drop the last ref, free the struct, and leave
+   `ctx->PortPair` dangling before the work item fires. On
+   `WdfWorkItemCreate` failure (work item will never run) the
+   reference is released before returning.
+
+5. `GcomDeferredDestroyWorkItem` releases that reference after calling
+   `GcomPortPairDestroy`. The port-number trace is read into a local
+   *before* the release, because the release could be the one that
+   frees the struct.
+
+**Why this shape over a lock**: the destroy path calls
+`WdfObjectDelete`, which takes internal WDF locks. Nesting our own
+`PortPair->Lock` under those would invite deadlocks with other paths
+that acquire our lock while holding a WDF object reference. An atomic
+latch is the lightest-touch fix and needs no new acquisition order.
+
+**Why ref-counting is also needed**: the CAS latch alone prevents the
+second `WdfObjectDelete` call but does *not* prevent the struct itself
+from being freed out from under the deferred work item. Both defenses
+are required.
+
+### Verification
+Test suite run with v0.49.1.3 loaded (Driver Verifier active):
+- `e2e.test.ts` — 8/8 pass
+- `compat.test.ts` — 5/5 pass
+- `port-selection.test.ts` — 3/3 pass
+- `suite-hygiene.test.ts` — 1/1 pass (no leaked ports)
+- No BSOD. Previous run under same conditions bugchecked on
+  `serialport-pkg.node.test.mjs`; this run completed it without
+  crash (the file's failure was a pre-existing path-with-spaces bug
+  in `scripts/run-tests.ts`, not a driver fault).
+
+Failing tests that are **not** caused by this fix and predate it:
+- `robustness.test.ts` — 4 fail. Test pattern calls
+  `native.destroyPort(idx)` after `port.close()`; the deferred-destroy
+  auto-cleanup wins, so the explicit IOCTL returns
+  `STATUS_NOT_FOUND` (0x80070490). A consequence of the same
+  deferred-destroy mechanism this fix makes safe, but a test-design
+  issue rather than a driver bug.
+- `error-injection.test.ts` — 9 fail, all `Received: 0` on
+  `ClearCommError` after `injectRxErrors`. Controlled experiment:
+  stashed this fix, reinstalled the pre-fix driver (v0.49.1.2), and
+  the same 9 failures reproduced. **Not caused by this fix.** Needs
+  separate investigation (likely an IOCTL path issue between the TS
+  wrapper's `injectRxErrors` and the COM side's `IOCTL_SERIAL_GET_COMMSTATUS`
+  read of `PendingErrors`).
+- `serialport-pkg.*` — upstream Bun regression (already known-failing).
+
+### Follow-ups to file separately
+- Investigate `error-injection.test.ts` 9/9 regression at HEAD.
+- Fix path-with-spaces bug in `scripts/run-tests.ts` that breaks the
+  node-phase serialport-pkg file (`EISDIR 'C:\\Users\\camer\\git\\Personal'`).
 
 ---

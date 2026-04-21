@@ -149,6 +149,23 @@ typedef struct _GCOM_PORT_PAIR {
     /* Reference count for safe teardown */
     volatile LONG        RefCount;
 
+    /*
+     * Single-shot latch for the teardown path.  Two destroy triggers
+     * can fire concurrently:
+     *   1. Explicit IOCTL_GCOM_DESTROY_PORT on the Control device.
+     *   2. Auto-destroy when the last companion handle closes
+     *      (GcomCompEvtFileClose → GcomScheduleDeferredDestroy).
+     * Both eventually call GcomPortPairDestroy, which calls
+     * WdfObjectDelete on ComDevice/CompanionDevice.  Without a latch
+     * the second caller's WdfObjectDelete sees a WDFDEVICE whose
+     * underlying DEVICE_OBJECT was just freed by the first caller
+     * and bugchecks with 0x3B in nt!IoDeleteDevice.
+     *
+     * Set atomically via InterlockedCompareExchange(0→1); only the
+     * caller that wins the CAS proceeds with the teardown.
+     */
+    volatile LONG        Destroying;
+
 } GCOM_PORT_PAIR, *PGCOM_PORT_PAIR;
 
 
