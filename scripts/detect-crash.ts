@@ -226,10 +226,12 @@ export function parseBugCheckEvent(raw: {
 const BUGCHECK_NAMES: Record<string, string> = {
   "0x0000000a": "IRQL_NOT_LESS_OR_EQUAL",
   "0x0000001e": "KMODE_EXCEPTION_NOT_HANDLED",
+  "0x0000003b": "SYSTEM_SERVICE_EXCEPTION",
   "0x00000050": "PAGE_FAULT_IN_NONPAGED_AREA",
   "0x0000007e": "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
   "0x0000007f": "UNEXPECTED_KERNEL_MODE_TRAP",
   "0x000000c1": "SPECIAL_POOL_DETECTED_MEMORY_CORRUPTION",
+  "0x000000c2": "BAD_POOL_CALLER",
   "0x000000c4": "DRIVER_VERIFIER_DETECTED_VIOLATION",
   "0x000000c5": "DRIVER_CORRUPTED_EXPOOL",
   "0x000000c9": "DRIVER_VERIFIER_IOMANAGER_VIOLATION",
@@ -310,7 +312,7 @@ export function printCrashReport(report: CrashReport): CrashReport {
   console.log(` Next steps:`);
   console.log(`   1. Open the minidump in WinDbg: windbg -z "${bugcheck.minidumpPath ?? "<path>"}"`);
   console.log(`   2. Run "!analyze -v" and note the faulting IP / stack.`);
-  console.log(`   3. Record findings in ATTEMPTS.md (stub has been appended).`);
+  console.log(`   3. Record findings in ATTEMPTS.md (a stub for this crash is maintained there).`);
   console.log("");
   return report;
 }
@@ -319,10 +321,19 @@ export function printCrashReport(report: CrashReport): CrashReport {
  * Append a pre-filled stub to ATTEMPTS.md for the crash. The user
  * fills in the root cause / fix after dump analysis.
  */
-export function appendAttemptsStub(report: CrashReport): void {
+export function appendAttemptsStub(report: CrashReport): "appended" | "already-present" | "no-file" {
   const attemptsPath = path.join(ROOT, "ATTEMPTS.md");
-  if (!existsSync(attemptsPath)) return;
+  if (!existsSync(attemptsPath)) return "no-file";
   const { state, bugcheck } = report;
+  // Idempotency: if ATTEMPTS.md already contains a stub for this
+  // crash's Report Id (a GUID assigned by WER, unique per crash), skip
+  // the append so re-running `detect-crash.ts` doesn't duplicate it.
+  // Fall back to a timestamp match if Report Id is absent.
+  const existingContent = readFileSync(attemptsPath, "utf8");
+  const idMatch = bugcheck.reportId
+    ? existingContent.includes(`Report Id: \`${bugcheck.reportId}\``)
+    : existingContent.includes(`(auto-detected) — ${bugcheck.timeCreated}`);
+  if (idMatch) return "already-present";
   const date = bugcheck.timeCreated.slice(0, 10); // YYYY-MM-DD
   const time = bugcheck.timeCreated.slice(11, 16); // HH:MM
   const stub = [
@@ -364,10 +375,11 @@ export function appendAttemptsStub(report: CrashReport): void {
     "---",
     "",
   ].join("\n");
-  // Read existing, append, write. Keep this simple — ATTEMPTS.md is
-  // append-only by convention and never more than a few hundred KB.
-  const existing = readFileSync(attemptsPath, "utf8");
-  writeFileSync(attemptsPath, existing + stub);
+  // Append to the existing content we already have in memory. Keep
+  // this simple — ATTEMPTS.md is append-only by convention and never
+  // more than a few hundred KB.
+  writeFileSync(attemptsPath, existingContent + stub);
+  return "appended";
 }
 
 // ── CLI entry point ────────────────────────────────────────────────
@@ -398,6 +410,24 @@ if (isMain) {
     process.exit(0);
   }
   printCrashReport(report);
+  // Append an ATTEMPTS.md stub when invoked standalone, so running
+  // `bun run scripts/detect-crash.ts` after a reboot is enough to get
+  // the crash into the institutional log (matches the behaviour of
+  // scripts/run-tests.ts auto-appending on its startup). Idempotent:
+  // if a stub for this Report Id already exists, no duplicate is
+  // written.
+  try {
+    const status = appendAttemptsStub(report);
+    if (status === "appended") {
+      console.log("ATTEMPTS.md stub appended.");
+    } else if (status === "already-present") {
+      console.log("ATTEMPTS.md stub for this crash is already present.");
+    } else if (status === "no-file") {
+      console.log("(no ATTEMPTS.md at repo root — stub skipped)");
+    }
+  } catch (e) {
+    console.warn(`(failed to append ATTEMPTS.md stub: ${(e as Error).message})`);
+  }
   const asJson = process.argv.includes("--json");
   if (asJson) {
     console.log(JSON.stringify(report, null, 2));
