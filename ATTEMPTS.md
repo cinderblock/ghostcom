@@ -683,3 +683,64 @@ pnputil /add-driver C:\GhostCOM-src\driver\build\x64\Release\ghostcom-port.inf /
   `cargo check`/`clippy` only. A full `bun run test` cycle (requires
   driver install + reboot if needed) should confirm byte-for-byte
   parity on Windows before shipping.
+
+---
+
+## 2026-04-20 22:27 — BSOD during `bun run test`, active file unknown
+
+### Context
+- Running the full suite with Driver Verifier on `ghostcom.sys` and
+  complete memory dumps configured (see `scripts/enable-kernel-debug.ps1`).
+- Test runner had just been extended with per-file port-leak tracking
+  (`scripts/run-tests.ts` + new `.hygiene-leaks.json`) and a more
+  conservative `tests/cleanup.js` that spares ports with any side open.
+  These are the LAST changes before the crash, but they can only
+  affect userspace behaviour — not kernel-mode state.
+- New-ish test paths in the suite as of v0.48.4:
+  - `tests/error-injection.test.ts` — exercises `IOCTL_GCOM_INJECT_RX_ERRORS`
+    and `IOCTL_GCOM_SET_DROP_POLICY` (brand new IOCTLs, minimal prior
+    test coverage).
+  - `tests/robustness.test.ts` — "destroyPort with live COM handle"
+    test explicitly destroys a port mid-pended-IRP.
+  - `tests/port-selection.test.ts` — COM1-9 floor changes.
+
+### Bugcheck
+- Code: `0x0000007e` — SYSTEM_THREAD_EXCEPTION_NOT_HANDLED
+- Args: `0xffffffffc0000005, 0xfffff801dc5e739f, 0xffff830420cd73d8, 0xffff830420cd6be0`
+  - Arg1 `c0000005` = STATUS_ACCESS_VIOLATION (NULL or freed pointer deref)
+  - Arg2 is the faulting IP in the system thread — needs symbols to
+    resolve to a function in ghostcom.sys.
+- Minidump: `C:\Windows\Minidump\042026-25781-01.dmp` (3.4 MB)
+- Report Id: `cf135e11-778a-47b8-ad29-599d02ca26c1`
+
+### Tried: nothing yet — crash happened before auto-detection was in place
+- **Result**: When we came back from reboot we had no recorded trail
+  of which test file was active when the system crashed. The Allure
+  XMLs hadn't been written (Bun's JUnit reporter writes on process
+  exit only), bun processes were all gone, and the exact failing test
+  was lost.
+- **Decision**: Add post-mortem crash detection to the test runner
+  before investigating the dump further. (Done below.)
+
+### Decision / Mitigation in place
+- Added `scripts/detect-crash.ts` + breadcrumb writes in
+  `scripts/run-tests.ts`. Before each test file, a `.current-run.json`
+  is written with the active file name. On clean suite exit it's
+  deleted. On next `bun run test`, if it's still present, the runner
+  queries the Windows System log for BugCheck events (ID 1001 WER)
+  newer than the previous `runStartedAt` and — if one matches — prints
+  a red banner and auto-appends a pre-filled stub to ATTEMPTS.md.
+- Next BSOD during tests will auto-log, so this entry is the LAST
+  manually-logged crash.
+
+### To do next
+- Analyze `C:\Windows\Minidump\042026-25781-01.dmp` with WinDbg and
+  `!analyze -v`. Record the faulting function + stack trace here.
+- If the fault is in the new `INJECT_RX_ERRORS` / `SET_DROP_POLICY`
+  paths, audit those handlers for uninitialised state or use-after-free
+  when a port is destroyed with the injection state still active.
+- If the fault is in the "destroyPort with live COM handle" path,
+  revisit the IRP-cancel sequence — this is exactly the scenario that
+  `tests/robustness.test.ts` was designed to catch without BSODing.
+
+---

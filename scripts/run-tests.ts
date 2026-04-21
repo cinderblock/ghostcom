@@ -22,6 +22,15 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import {
+  appendAttemptsStub,
+  deleteBreadcrumb,
+  detectPreviousCrash,
+  printCrashReport,
+  writeBreadcrumb,
+  type CompletedFile,
+  type RunState,
+} from "./detect-crash.ts";
 
 const TESTS = [
   "tests/e2e.test.ts",
@@ -187,6 +196,20 @@ function runNodeTest(file: string, outFile: string): number {
 
 // ── Main ────────────────────────────────────────────────────────
 
+// ── Crash detection (BEFORE we touch the results dir) ───────────
+// If the previous run was interrupted by a BSOD, `.current-run.json`
+// from that run will still be in place and a BugCheck event will be
+// in the System log. Surface the correlation now, then append a stub
+// to ATTEMPTS.md so the crash isn't lost to memory once we start the
+// next run (which wipes the breadcrumb).
+const previousCrash = detectPreviousCrash();
+if (previousCrash) {
+  printCrashReport(previousCrash);
+  try { appendAttemptsStub(previousCrash); } catch (e) {
+    console.warn(`(failed to append ATTEMPTS.md stub: ${(e as Error).message})`);
+  }
+}
+
 // Fresh results dir (preserve history subdir).
 if (existsSync(RESULTS_DIR)) {
   for (const f of readdirSync(RESULTS_DIR)) {
@@ -196,6 +219,20 @@ if (existsSync(RESULTS_DIR)) {
 } else {
   mkdirSync(RESULTS_DIR, { recursive: true });
 }
+
+// Open a fresh breadcrumb for THIS run. Every time we start a test
+// file we'll update `currentFile`; on clean exit we delete the file.
+// If we don't reach the clean-exit path (BSOD, Ctrl+C, task-kill) the
+// breadcrumb remains and the next run will correlate it with the
+// event log.
+const runState: RunState = {
+  runStartedAt: new Date().toISOString(),
+  currentFile: null,
+  currentFileStartedAt: null,
+  completedFiles: [],
+  pid: process.pid,
+};
+writeBreadcrumb(runState);
 
 // Start the per-file leak report fresh. The suite-hygiene test file
 // (last in TESTS) reads this later and asserts it's empty. Any user-
@@ -215,6 +252,14 @@ for (const file of TESTS) {
   /* Snapshot *after* cleanup — this is what the test file starts with.
    * Any new entries when it finishes are attributable to this file. */
   const preKeys = new Set(listPortsSafe().map(keyOf));
+
+  /* Breadcrumb: record which file is about to run so that if the host
+   * BSODs mid-file, the NEXT invocation of `bun run test` can read
+   * this state, correlate with the System event log, and report the
+   * crash to the developer. See scripts/detect-crash.ts. */
+  runState.currentFile = file;
+  runState.currentFileStartedAt = new Date().toISOString();
+  writeBreadcrumb(runState);
 
   const outFile = path.join(
     RESULTS_DIR,
@@ -261,6 +306,20 @@ for (const file of TESTS) {
       leaks.map(l => `COM${l.portNumber}`).join(", "),
     );
   }
+
+  /* File finished without taking the host with it — record it in the
+   * breadcrumb and clear `currentFile` so a BSOD *between* files
+   * doesn't get mis-attributed. */
+  const completed: CompletedFile = {
+    file,
+    exitCode: r.status ?? -1,
+    at: new Date().toISOString(),
+    leakedPorts: leaks.length > 0 ? leaks.length : undefined,
+  };
+  runState.completedFiles.push(completed);
+  runState.currentFile = null;
+  runState.currentFileStartedAt = null;
+  writeBreadcrumb(runState);
 }
 
 runCleanup();
@@ -287,6 +346,13 @@ if (!nodeExe) {
     console.log(`\n── ${file} (node --test) ──`);
     runCleanup();
     const preKeys = new Set(listPortsSafe().map(keyOf));
+
+    /* Same breadcrumb discipline as the Bun loop — track which node
+     * test file is active so a BSOD here can be attributed. */
+    runState.currentFile = file;
+    runState.currentFileStartedAt = new Date().toISOString();
+    writeBreadcrumb(runState);
+
     const outFile = path.join(
       RESULTS_DIR,
       path.basename(file).replace(/\.(mjs|cjs|js|ts)$/, ".xml"),
@@ -307,6 +373,16 @@ if (!nodeExe) {
         leaks.map(l => `COM${l.portNumber}`).join(", "),
       );
     }
+
+    runState.completedFiles.push({
+      file,
+      exitCode: status,
+      at: new Date().toISOString(),
+      leakedPorts: leaks.length > 0 ? leaks.length : undefined,
+    });
+    runState.currentFile = null;
+    runState.currentFileStartedAt = null;
+    writeBreadcrumb(runState);
   }
   runCleanup();
 }
@@ -317,6 +393,10 @@ if (!nodeExe) {
 // this point. The test file reads that file and asserts it's empty.
 console.log(`\n── ${HYGIENE_TEST} ──`);
 {
+  runState.currentFile = HYGIENE_TEST;
+  runState.currentFileStartedAt = new Date().toISOString();
+  writeBreadcrumb(runState);
+
   const outFile = path.join(
     RESULTS_DIR,
     path.basename(HYGIENE_TEST).replace(/\.ts$/, ".xml"),
@@ -340,7 +420,21 @@ console.log(`\n── ${HYGIENE_TEST} ──`);
     totalFailed++;
     console.log(`(${HYGIENE_TEST} exited with ${r.status})`);
   }
+  runState.completedFiles.push({
+    file: HYGIENE_TEST,
+    exitCode: r.status ?? -1,
+    at: new Date().toISOString(),
+  });
+  runState.currentFile = null;
+  runState.currentFileStartedAt = null;
+  writeBreadcrumb(runState);
 }
+
+// Suite finished — clear the breadcrumb so the next run knows this
+// one completed cleanly. Do this BEFORE generating the Allure report
+// (report generation could take seconds; if it hangs and someone
+// Ctrl+C's, we don't want that counted as a crash).
+deleteBreadcrumb();
 
 // ── Summary ─────────────────────────────────────────────────────
 

@@ -36,8 +36,14 @@ Desktop.ini
 driver/ghostcom/
 driver/src_driver_pp.i
 
-# Tooling caches
-.claude/
+# Tooling caches — ignore .claude/ contents by default (worktrees/,
+# agents/, etc. are per-machine state) but keep shared collaborator
+# artefacts: the project CLAUDE.md and shared project skills.
+# NOTE: `.claude/*` (glob), NOT `.claude/`. Git cannot re-include files
+# inside a directory that is itself ignored.
+.claude/*
+!.claude/CLAUDE.md
+!.claude/skills/
 .xwin-cache/
 
 # Stray build / debug output
