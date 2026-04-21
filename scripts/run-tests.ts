@@ -116,13 +116,31 @@ function killOrphanBun() {
   /* Kill any stray bun.exe processes left over from a previous test
    * file that timed out. These orphans keep native-addon handles open
    * on \\.\GhostCOMControl, which prevents the next file from making
-   * a clean start and causes cascading timeouts. Exclude our own bun
-   * (running this script) and spare the running Allure server. */
+   * a clean start and causes cascading timeouts.
+   *
+   * Exclusions:
+   *  - Our own bun (running this script) AND all ancestor bun
+   *    processes in our parent chain. `bun run test` invokes `bun run
+   *    scripts/run-tests.ts`, which is TWO bun.exe processes: an
+   *    outer wrapper that's blocked waiting on us, and us. Killing
+   *    the wrapper takes us down via the broken stdio pipe. Ask me
+   *    how I know.
+   *  - The Allure server bun (bound to ALLURE_PORT). */
   const myPid = process.pid;
   spawnSync("powershell", [
     "-NoProfile", "-Command",
+    // Walk up the ancestor chain from our PID, collect every ancestor's
+    // PID into a hashtable. Then exclude any of those from the kill
+    // list, plus any bun listening on the Allure port.
+    `$ancestors = @{}; $cur = ${myPid}; ` +
+    `while ($cur -gt 0) { ` +
+    `  $ancestors[$cur] = $true; ` +
+    `  $p = Get-CimInstance Win32_Process -Filter "ProcessId=$cur" -ErrorAction SilentlyContinue; ` +
+    `  if (-not $p) { break } ` +
+    `  $cur = [int]$p.ParentProcessId ` +
+    `}; ` +
     `Get-Process bun -ErrorAction SilentlyContinue | ` +
-    `Where-Object { $_.Id -ne ${myPid} -and ` +
+    `Where-Object { -not $ancestors.ContainsKey($_.Id) -and ` +
     `(Get-NetTCPConnection -OwningProcess $_.Id -LocalPort ${ALLURE_PORT} -ErrorAction SilentlyContinue) -eq $null } | ` +
     `Stop-Process -Force -ErrorAction SilentlyContinue`,
   ], { stdio: "ignore" });
