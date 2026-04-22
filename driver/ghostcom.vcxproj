@@ -74,7 +74,19 @@
   </ItemDefinitionGroup>
 
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
-    <ClCompile><Optimization>MaxSpeed</Optimization></ClCompile>
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>                     <!-- /O2 -->
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>                <!-- /Ot -->
+      <IntrinsicFunctions>true</IntrinsicFunctions>             <!-- /Oi -->
+      <FunctionLevelLinking>true</FunctionLevelLinking>         <!-- /Gy -->
+      <StringPooling>true</StringPooling>                       <!-- /GF -->
+      <WholeProgramOptimization>true</WholeProgramOptimization> <!-- /GL: required for /LTCG -->
+    </ClCompile>
+    <Link>
+      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>  <!-- /LTCG -->
+      <OptimizeReferences>true</OptimizeReferences>             <!-- /OPT:REF — drop unused symbols -->
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>           <!-- /OPT:ICF — fold identical functions -->
+    </Link>
   </ItemDefinitionGroup>
 
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
