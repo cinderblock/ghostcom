@@ -154,6 +154,41 @@ Also verified: `findBundledDriver()` correctly locates the source-tree
 build and reports `fromSourceTree: true`; `check-zombies.ts` runs with
 its rewritten import.
 
+## Not done / missing
+
+The restructure is complete, but it only created *room* for things —
+it did not create the things. Current gaps, most blocking first:
+
+1. **No code signing solution at all.** `build-driver.ps1` self-signs
+   with a throwaway `GhostCOMTestCert`; CI does the same and discards
+   it. Nothing loads without `bcdedit /set testsigning on`. This blocks
+   publishing every package. Needs: EV cert, HLK run, attestation
+   submission, and a CI signing step between build and `stage:driver`.
+   (Or evaluate a UMDF v2 port, which avoids EV/HLK entirely.)
+2. **Nothing is published** to npm or crates.io, and there is no
+   release/publish workflow or version bump process.
+3. **No ARM64 driver build.** `PLATFORMS` in `build.ts` and the staging
+   layout handle it; no cross toolchain is configured, so `stage:driver`
+   just reports it as skipped.
+4. **`src/rust` is protocol types only** — no `Port`, no streams, no
+   I/O. Not usable for anything but hand-rolled `DeviceIoControl`.
+5. **No Go, Python, or C# bindings.** Go was never in scope. Python and
+   C# are named in the README roadmap only; no code exists.
+6. **The plan's IOCTL sync CI check was never implemented.** The plan
+   asked for a check that compiles a small C program and a small Rust
+   program, prints struct sizes + IOCTL codes from each, and asserts
+   they match. `ioctls.h` now has *three* hand-kept mirrors
+   (`src/node/addon/src/wire.rs` + `platform/windows/ioctls.rs`,
+   `src/rust/src/wire.rs` + `ioctl.rs`) and nothing verifies they agree.
+   This is the highest-value missing safeguard in the restructure.
+7. **Full test suite not run** — only `e2e.test.ts` (8/8).
+8. Two pre-existing bugs, unfixed: the Bun-spawn `Cert:` failure and the
+   0-byte `src/node/addon/index.d.ts`.
+
+Verified working since the initial write-up: `pack:rust`
+(`cargo package` → 15 files, verify-compiles) and `pack:node`
+(`npm pack` → 38 files), including LICENSE staging into both packages.
+
 ## Open questions for the user
 
 1. **Fix the Bun-spawn signing bug?** `bun run build:driver` builds but
