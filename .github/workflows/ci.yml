@@ -1,23 +1,18 @@
 name: CI
 
 # Safe, non-destructive build & typecheck pass for every push and PR.
-# Nothing here loads the driver or runs e2e tests — those require a
-# machine with test signing enabled, which GitHub-hosted runners don't
-# support. See README / ATTEMPTS.md for the self-hosted plan.
+# All the actual work lives in the reusable build.yml so that CI and
+# release builds go through an identical path.
 #
-# Artifacts (built addon, signed .sys) are NOT published automatically.
-# To get artifacts, run the workflow manually from the Actions tab and
-# tick the "Upload build artifacts" checkbox.
+# Binaries from every successful run are uploaded as workflow artifacts
+# (x64 and ARM64, addon and driver). They expire after the retention
+# window and need a GitHub login to download — for public, permanent
+# downloads, push a version tag and see release.yml.
 
 on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      upload_artifacts:
-        description: "Upload build artifacts from this manual run"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -30,203 +25,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  # ── Cheap static check. Runs in ~1 minute; catches the bulk of
-  #    accidental TS breakage before the heavier jobs spin up.
-  typecheck:
-    name: TypeScript typecheck
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      # No --frozen-lockfile: bun.lock is gitignored in this repo, so
-      # CI resolves fresh on every run. If you ever commit bun.lock,
-      # add --frozen-lockfile here for reproducibility.
-      - name: Install JS deps
-        run: bun install
-
-      - name: Typecheck
-        run: bun run typecheck
-
-  # ── Rust native addon. Independent of the driver build — if the
-  #    driver job is flaky on WDK install, this still gates merges.
-  build-addon:
-    name: Build Rust addon
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Setup Rust (stable, MSVC)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      # Keyed on Cargo.lock so cache invalidates when deps change.
-      - name: Cache cargo registry + addon target dir
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/node/addon/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src/node/addon/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Install JS deps
-        run: bun install
-
-      # Root script delegates to scripts/build.ts, which builds the
-      # napi addon and then compiles TypeScript inside src/node.
-      - name: Build node package (addon + TypeScript)
-        run: bun run build:node
-
-      # Gated on manual dispatch + checkbox. Never fires on push/PR.
-      - name: Upload addon artifact
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_artifacts }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ghostcom-addon-${{ github.sha }}
-          path: |
-            src/node/addon/ghostcom.node
-            src/node/addon/ghostcom.win32-x64-msvc.node
-            src/node/addon/index.js
-            src/node/addon/index.d.ts
-            src/node/dist/
-          if-no-files-found: error
-          retention-days: 14
-
-  # ── Pure-Rust crate. Currently protocol definitions only, so this is
-  #    fast — but it is the thing that catches wire.rs / ioctl.rs
-  #    drifting out of sync with the addon's copies. Runs clippy with
-  #    warnings denied since the crate is small enough to keep clean.
-  build-rust:
-    name: Build Rust crate
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust (stable, MSVC)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-          # clippy only — no `cargo fmt --check`. rustfmt wants to
-          # realign the trailing comments in the mirrored wire.rs, which
-          # would diverge it from the addon copy it is kept in sync with.
-          components: clippy
-
-      - name: Cache cargo registry + crate target dir
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/rust/target
-          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('src/rust/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-rust-
-
-      - name: Build (release)
-        run: cargo build --release
-        working-directory: src/rust
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-        working-directory: src/rust
-
-  # ── Kernel driver. Builds against WDK 10.0.26100 + KMDF 1.33 to
-  #    match src/driver/ghostcom.vcxproj. We self-sign with a throwaway
-  #    cert that lives only for this job — this proves the .sys is
-  #    well-formed and signable, but the resulting binary is not
-  #    usable on anything except this runner (cert isn't exported).
-  build-driver:
-    name: Build kernel driver
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # Puts MSBuild on PATH. build-driver.ps1 also finds it via
-      # vswhere, but this is cheap insurance.
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
-
-      # The vcxproj pins WindowsTargetPlatformVersion=10.0.26100.0 and
-      # KmdfIncludeVersion=1.33. windows-latest ships older SDK/WDK
-      # versions, so we install the exact one the project targets.
-      #
-      # This FWLink points at the WDK 10.0.26100 installer. If it ever
-      # 404s, refresh from:
-      #   https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk
-      - name: Install WDK 10.0.26100
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $wdkUrl    = "https://go.microsoft.com/fwlink/?linkid=2272234"
-          $installer = Join-Path $env:RUNNER_TEMP "wdksetup.exe"
-
-          Write-Host "Downloading WDK installer from $wdkUrl ..."
-          Invoke-WebRequest -Uri $wdkUrl -OutFile $installer -UseBasicParsing
-
-          Write-Host "Running WDK installer (quiet, several minutes)..."
-          $proc = Start-Process -FilePath $installer `
-              -ArgumentList "/features", "+", "/q", "/norestart", "/ceip", "off" `
-              -Wait -PassThru -NoNewWindow
-          # 3010 == "success, reboot requested". Headers/libs/tools are
-          # already on disk at that point — no reboot needed for a CI
-          # build, we just consume the files directly.
-          if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-              throw "WDK installer failed: exit $($proc.ExitCode)"
-          }
-
-          # Verify the exact bits the vcxproj will try to consume.
-          $wdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
-          $needed = @(
-              "$wdkRoot\Include\10.0.26100.0\km",
-              "$wdkRoot\Include\wdf\kmdf\1.33",
-              "$wdkRoot\Lib\10.0.26100.0\km\x64",
-              "$wdkRoot\Lib\wdf\kmdf\x64\1.33"
-          )
-          foreach ($p in $needed) {
-              if (-not (Test-Path $p)) {
-                  throw "WDK install incomplete — missing: $p"
-              }
-          }
-          Write-Host "WDK 10.0.26100 + KMDF 1.33 verified."
-
-      # build-driver.ps1 creates a self-signed cert, runs MSBuild,
-      # signs the .sys, generates a .cat via Inf2Cat, and signs that
-      # too. Runner is admin on windows-latest, so LocalMachine cert
-      # store writes succeed.
-      - name: Build & self-sign driver
-        shell: pwsh
-        run: scripts/build-driver.ps1
-
-      - name: Upload driver artifact
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_artifacts }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ghostcom-driver-${{ github.sha }}
-          path: |
-            src/driver/build/x64/Release/ghostcom.sys
-            src/driver/build/x64/Release/ghostcom.inf
-            src/driver/build/x64/Release/ghostcom.cat
-            src/driver/build/x64/Release/ghostcom.pdb
-          if-no-files-found: error
-          retention-days: 14
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+    with:
+      retention-days: 14

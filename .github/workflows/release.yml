@@ -1,0 +1,155 @@
+name: Release
+
+# Publishes pre-built binaries to a GitHub Release when a version tag
+# is pushed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Builds go through the same reusable build.yml that CI uses, so a
+# release binary is produced by an identical path to one that has
+# already been gating merges.
+#
+# ┌─────────────────────────────────────────────────────────────────┐
+# │ The driver published here is TEST-SIGNED. It will not load on a │
+# │ normal machine. There is no production code signing solution    │
+# │ yet — see "Signing" in the README. The addon (.node) binaries   │
+# │ need no signing and are directly usable.                        │
+# └─────────────────────────────────────────────────────────────────┘
+#
+# Releases are created as DRAFTS. Review the assets and notes, then
+# publish by hand — nothing becomes public without a human step.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build a draft release for (e.g. v0.1.0)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+    with:
+      # Release inputs are the provenance of a published artifact —
+      # keep them around far longer than CI's.
+      retention-days: 90
+
+  publish:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Required to create the release and upload assets.
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Show what we got
+        run: find artifacts -type f | sort
+
+      # One archive per architecture, each containing the addon and the
+      # driver for that arch. Consumers download a single file.
+      - name: Assemble per-architecture bundles
+        id: bundle
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+
+          # Driver artifact dirs use MSBuild casing (x64 / ARM64); addon
+          # dirs use the lowercase arch. Pair them up explicitly.
+          bundle() {
+            local arch_lower="$1" arch_msbuild="$2"
+            local stage="stage/ghostcom-$TAG-$arch_lower"
+            rm -rf "$stage"; mkdir -p "$stage/addon" "$stage/driver"
+
+            if [ -d "artifacts/ghostcom-addon-$arch_lower" ]; then
+              cp -r "artifacts/ghostcom-addon-$arch_lower/." "$stage/addon/"
+            else
+              echo "::warning::no addon artifact for $arch_lower"
+            fi
+
+            if [ -d "artifacts/ghostcom-driver-$arch_msbuild" ]; then
+              cp -r "artifacts/ghostcom-driver-$arch_msbuild/." "$stage/driver/"
+            else
+              echo "::warning::no driver artifact for $arch_msbuild"
+            fi
+
+            cp LICENSE "$stage/" 2>/dev/null || true
+            cat > "$stage/README.txt" <<EOF
+          GhostCOM $TAG — $arch_lower
+
+          addon/   napi-rs native addon (.node) and TypeScript output.
+                   Needs no signing; usable directly from Node.js/Bun.
+
+          driver/  KMDF kernel driver (.sys/.inf/.cat).
+
+                   *** TEST-SIGNED — DEVELOPMENT ONLY ***
+
+                   Signed with a throwaway certificate generated inside
+                   the CI job. It will NOT load on a normal machine.
+                   Loading it requires:
+
+                       bcdedit /set testsigning on     (reboot, Secure Boot off)
+
+                   There is no production code signing solution for
+                   GhostCOM yet. Do not ship this to end users.
+
+          Built from commit ${{ github.sha }}.
+          EOF
+
+            (cd stage && zip -qr "../dist/ghostcom-$TAG-$arch_lower.zip" "ghostcom-$TAG-$arch_lower")
+          }
+
+          bundle x64 x64
+          bundle arm64 ARM64
+
+          ls -la dist/
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.bundle.outputs.tag }}
+          name: GhostCOM ${{ steps.bundle.outputs.tag }}
+          draft: true
+          generate_release_notes: true
+          body: |
+            ## Pre-built binaries
+
+            | Bundle | Contents |
+            |--------|----------|
+            | `ghostcom-${{ steps.bundle.outputs.tag }}-x64.zip` | Addon + driver, Windows x64 |
+            | `ghostcom-${{ steps.bundle.outputs.tag }}-arm64.zip` | Addon + driver, Windows ARM64 |
+
+            `SHA256SUMS.txt` covers both archives.
+
+            > ### ⚠️ The driver in these bundles is test-signed
+            >
+            > It is signed with a throwaway certificate created inside
+            > the CI job and **will not load on a normal machine**. You
+            > need `bcdedit /set testsigning on` (reboot required,
+            > Secure Boot off).
+            >
+            > There is no production code signing solution for GhostCOM
+            > yet — see [Signing](https://github.com/${{ github.repository }}#signing).
+            > The addon (`.node`) binaries need no signing and work as-is.
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt

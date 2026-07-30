@@ -120,7 +120,8 @@ run `bun run scripts/build.ts help` for the full list.
 | Command | What it does |
 |---------|--------------|
 | `bun run build` | Build everything: driver, then node, then rust |
-| `bun run build:driver` | Build + self-sign the KMDF driver |
+| `bun run build:driver` | Build + test-sign the KMDF driver (x64) |
+| `bun run build:driver -- -Platform ARM64` | Same, for ARM64 |
 | `bun run build:node` | Build the napi addon and compile TypeScript |
 | `bun run build:rust` | Build the pure-Rust crate |
 | `bun run stage:driver` | Copy driver binaries into each package's `driver/` (does not sign) |
@@ -131,6 +132,28 @@ run `bun run scripts/build.ts help` for the full list.
 | `bun run test` | Run the full suite via `scripts/run-tests.ts` |
 | `bun run typecheck` | Typecheck all TypeScript packages |
 | `bun run clean` | Remove all build artifacts |
+
+Building for ARM64 additionally needs the Visual Studio component
+**"MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools"** and the WDK's
+ARM64 libraries. `build-driver.ps1` checks for both up front and names
+whichever is missing rather than failing deep inside MSBuild.
+
+### Pre-built binaries
+
+You don't have to build anything to try it:
+
+- **Every push** — CI builds the addon and driver for x64 and ARM64 and
+  uploads them as workflow artifacts. Open the run under the Actions
+  tab and download from the Artifacts section. Requires a GitHub login;
+  expires after 14 days.
+- **Tagged releases** — pushing a `v*` tag drafts a GitHub Release with
+  `ghostcom-<tag>-x64.zip` and `ghostcom-<tag>-arm64.zip`, each holding
+  the addon and driver for that architecture, plus `SHA256SUMS.txt`.
+  Public and permanent.
+
+> The driver in those bundles is **test-signed** and will not load
+> without `bcdedit /set testsigning on`. The addon `.node` files need no
+> signing and work as-is. See [Signing](#signing).
 
 Each package is also buildable on its own — `cd src/node && bun run
 build` is exactly what a single-binding release pipeline would call.
@@ -148,7 +171,7 @@ bundles driver binaries for the architectures it supports:
 | Step | Status |
 |------|--------|
 | Build the driver for x64 via MSBuild | Working |
-| Build for ARM64 | Not set up — no cross toolchain configured |
+| Build for ARM64 | Wired up (vcxproj + CI matrix); needs the MSVC ARM64 toolset locally |
 | Sign for distribution | **Not set up** — see below |
 | `bun run stage:driver` copies binaries into each package's `driver/{x64,arm64}/` | Working |
 | Package manifests ship those files (`files` for npm, `include` for Cargo) | Working |

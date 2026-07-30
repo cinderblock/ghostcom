@@ -40,6 +40,27 @@ Write-Host ""
 $driverDir = Join-Path $PSScriptRoot "..\src\driver"
 $projectFile = Join-Path $driverDir "ghostcom.vcxproj"
 
+# ── ARM64 preflight ───────────────────────────────────────────
+# Cross-compiling to ARM64 needs both the MSVC ARM64 toolset and the
+# WDK's ARM64 libraries. Neither is installed by default. MSBuild's own
+# error for a missing toolset is buried a long way into its output, so
+# check up front and say exactly which component is absent.
+if ($Platform -eq "ARM64") {
+    $wdkArm64 = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\10.0.26100.0\km\ARM64"
+    if (-not (Test-Path $wdkArm64)) {
+        throw "WDK ARM64 libraries not found at $wdkArm64. Install the WDK's ARM64 components."
+    }
+
+    $msvcRoot = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*" -Directory -ErrorAction SilentlyContinue
+    $hasArm64Toolset = $false
+    foreach ($v in $msvcRoot) {
+        if (Test-Path (Join-Path $v.FullName "bin\Hostx64\arm64\cl.exe")) { $hasArm64Toolset = $true; break }
+    }
+    if (-not $hasArm64Toolset) {
+        throw "MSVC ARM64 cross toolset not found. Install the Visual Studio component 'MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools'."
+    }
+}
+
 # ── Check prerequisites ───────────────────────────────────────
 
 # Find MSBuild. -latest alone misses BuildTools; -products * includes them.
@@ -192,7 +213,17 @@ if (-not $NoSign) {
         $inf2cat = Get-ChildItem "$wdkRoot\bin" -Recurse -Filter "Inf2Cat.exe" |
                    Select-Object -First 1 -ExpandProperty FullName
         if ($inf2cat) {
-            & $inf2cat /driver:$buildDir /os:10_x64
+            # Inf2Cat has no generic "10_ARM64" — the ARM64 entries are
+            # per-release. 10_RS3_ARM64 is the earliest, and it matches
+            # the INF's own [Standard.NTarm64.10.0...16299] decoration
+            # (16299 == RS3). Run `Inf2Cat /?` for the full OS list.
+            $inf2catOs = switch ($Platform) {
+                "x64"   { "10_X64" }
+                "ARM64" { "10_RS3_ARM64" }
+                default { throw "No Inf2Cat /os mapping for platform '$Platform'" }
+            }
+            Write-Host "Generating catalog for $Platform (/os:$inf2catOs)..."
+            & $inf2cat /driver:$buildDir /os:$inf2catOs
             $catPath = Join-Path $buildDir "ghostcom.cat"
             if (Test-Path $catPath) {
                 & $signtool sign /fd SHA256 /a /s My /n $certName $catPath

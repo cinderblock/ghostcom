@@ -9,6 +9,14 @@
       <Configuration>Debug</Configuration>
       <Platform>x64</Platform>
     </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
   </ItemGroup>
 
   <PropertyGroup Label="Globals">
@@ -27,6 +35,20 @@
   </PropertyGroup>
 
   <PropertyGroup Label="Configuration" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <TargetExt>.sys</TargetExt>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Configuration" Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <TargetExt>.sys</TargetExt>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Configuration" Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <ConfigurationType>DynamicLibrary</ConfigurationType>
@@ -53,7 +75,9 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>src;$(WDKContentRoot)Include\$(WDKVersion)\km;$(WDKContentRoot)Include\$(WDKVersion)\shared;$(WDKContentRoot)Include\$(WDKVersion)\um;$(WDKContentRoot)Include\wdf\kmdf\$(KmdfIncludeVersion);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_KERNEL_MODE;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=33;_AMD64_;AMD64;NTSTRSAFE_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Architecture defines are NOT here — they are platform-specific
+           and live in the per-platform ItemDefinitionGroups below. -->
+      <PreprocessorDefinitions>_KERNEL_MODE;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=33;NTSTRSAFE_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
@@ -71,6 +95,28 @@
       <IgnoreSpecificDefaultLibraries>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;msvcrt.lib;libcmt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <ForceSymbolReferences>?__KMDF_TYPE_INIT_START@@3U_MARKER_TYPE@@A;?__KMDF_TYPE_INIT_END@@3PEAXEA;?__KMDF_CLASS_BIND_START@@3U_MARKER_TYPE@@A</ForceSymbolReferences>
     </Link>
+  </ItemDefinitionGroup>
+
+  <!-- ── Architecture-specific defines ─────────────────────────────
+       The WDK headers key off these to select the right intrinsics,
+       calling convention and context structures. Getting them wrong
+       does not fail the build cleanly — it silently compiles the wrong
+       architecture's definitions — so they are split explicitly rather
+       than derived from $(Platform).
+
+       AdditionalLibraryDirectories in the shared group above already
+       uses $(Platform), which resolves to x64 / ARM64 and matches the
+       WDK's own Lib\<ver>\km\<arch> layout. -->
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_AMD64_;AMD64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Platform)'=='ARM64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_ARM64_;ARM64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
 
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">

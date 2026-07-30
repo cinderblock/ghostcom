@@ -1,0 +1,328 @@
+name: Build
+
+# Reusable build pipeline: typecheck, addon (x64 + ARM64), Rust crate,
+# and kernel driver (x64 + ARM64). Called by ci.yml on every push/PR and
+# by release.yml on a version tag — so CI and releases build binaries
+# through exactly the same path and cannot drift apart.
+#
+# Nothing here loads the driver or runs e2e tests — those require a
+# machine with test signing enabled, which GitHub-hosted runners don't
+# support. See README / ATTEMPTS.md for the self-hosted plan.
+#
+# Every successful build uploads its binaries as workflow artifacts, so
+# a pre-built addon / driver is always one click away from a commit.
+# Artifacts require a GitHub login and expire; for public, permanent
+# downloads push a version tag and see release.yml.
+#
+# IMPORTANT: driver binaries produced here are signed with a throwaway
+# certificate that never leaves the runner. They load ONLY on a machine
+# with `bcdedit /set testsigning on`. There is no production signing
+# solution yet — see "Signing" in the README.
+
+on:
+  workflow_call:
+    inputs:
+      retention-days:
+        description: "How long to keep the uploaded artifacts"
+        type: number
+        default: 14
+
+permissions:
+  contents: read
+
+env:
+  WDK_VERSION: "10.0.26100.0"
+
+jobs:
+  # ── Cheap static check. Runs in ~1 minute; catches the bulk of
+  #    accidental TS breakage before the heavier jobs spin up.
+  typecheck:
+    name: TypeScript typecheck
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # No --frozen-lockfile: bun.lock is gitignored in this repo, so
+      # CI resolves fresh on every run. If you ever commit bun.lock,
+      # add --frozen-lockfile here for reproducibility.
+      - name: Install JS deps
+        run: bun install
+
+      - name: Typecheck
+        run: bun run typecheck
+
+  # ── Rust native addon, one job per target architecture.
+  #    Independent of the driver build — if the driver job is flaky on
+  #    WDK install, this still gates merges.
+  build-addon:
+    name: Addon (${{ matrix.arch }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            node_file: ghostcom.win32-x64-msvc.node
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            node_file: ghostcom.win32-arm64-msvc.node
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # ARM64 is cross-compiled from an x64 runner, so the MSVC ARM64
+      # linker must be present. Recent windows runner images ship it,
+      # but that is an image detail we don't control — check, and add
+      # the component only if it is genuinely missing.
+      - name: Ensure MSVC ARM64 toolset
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
+          if ($found) {
+              Write-Host "ARM64 toolset present: $($found[0].FullName)"
+              exit 0
+          }
+          Write-Host "ARM64 toolset missing — installing via VS Installer (slow)..."
+          $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $p = Start-Process -FilePath $vsInstaller -Wait -PassThru -NoNewWindow -ArgumentList @(
+              "modify", "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+              "--quiet", "--norestart", "--nocache"
+          )
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+              throw "VS Installer failed to add the ARM64 toolset: exit $($p.ExitCode)"
+          }
+
+      - name: Cache cargo registry + addon target dir
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/node/addon/target
+          key: ${{ runner.os }}-cargo-${{ matrix.arch }}-${{ hashFiles('src/node/addon/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ matrix.arch }}-
+
+      - name: Install JS deps
+        run: bun install
+
+      # napi emits ghostcom.<platform>-<arch>-msvc.node. The x64 build
+      # additionally gets copied to the plain ghostcom.node that
+      # ts/control.ts and ts/port.ts require() — see src/node/package.json.
+      - name: Build addon (release, ${{ matrix.target }})
+        working-directory: src/node
+        run: bunx napi build --manifest-path addon/Cargo.toml --release --target ${{ matrix.target }} -o addon
+
+      # TypeScript is architecture-independent, so only compile it once.
+      - name: Build TypeScript
+        if: matrix.arch == 'x64'
+        working-directory: src/node
+        run: bunx tsc -p tsconfig.json
+
+      - name: Verify the expected binary exists
+        shell: pwsh
+        run: |
+          $f = "src/node/addon/${{ matrix.node_file }}"
+          if (-not (Test-Path $f)) {
+              Get-ChildItem src/node/addon -Filter *.node | ForEach-Object { Write-Host "found: $($_.Name)" }
+              throw "Expected $f was not produced"
+          }
+          Write-Host "$f -> $((Get-Item $f).Length) bytes"
+
+      - name: Upload addon artifact
+        uses: actions/upload-artifact@v4
+        with:
+          # No SHA in the name: release.yml downloads these by a stable
+          # name. Artifacts are already scoped to a single workflow run.
+          name: ghostcom-addon-${{ matrix.arch }}
+          path: |
+            src/node/addon/${{ matrix.node_file }}
+            src/node/addon/index.d.ts
+            src/node/dist/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+  # ── Pure-Rust crate. Currently protocol definitions only, so this is
+  #    fast — but it is the thing that catches wire.rs / ioctl.rs
+  #    drifting out of sync with the addon's copies. Runs clippy with
+  #    warnings denied since the crate is small enough to keep clean.
+  build-rust:
+    name: Rust crate
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Both targets: the crate is dependency-free and must stay
+          # buildable for ARM64 as well as x64.
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+          # clippy only — no `cargo fmt --check`. rustfmt wants to
+          # realign the trailing comments in the mirrored wire.rs, which
+          # would diverge it from the addon copy it is kept in sync with.
+          components: clippy
+
+      - name: Cache cargo registry + crate target dir
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('src/rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rust-
+
+      - name: Build (release, x64)
+        run: cargo build --release --target x86_64-pc-windows-msvc
+        working-directory: src/rust
+
+      # No linker needed for a pure-Rust rlib, so this cross-check is
+      # cheap and does not require the MSVC ARM64 toolset.
+      - name: Check (arm64)
+        run: cargo check --release --target aarch64-pc-windows-msvc
+        working-directory: src/rust
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src/rust
+
+  # ── Kernel driver, one job per architecture. Builds against
+  #    WDK 10.0.26100 + KMDF 1.33 to match src/driver/ghostcom.vcxproj.
+  #    We self-sign with a throwaway cert that lives only for this job —
+  #    this proves the .sys is well-formed and signable, but the
+  #    resulting binary is NOT usable on anything except a test-signing
+  #    machine (the cert isn't exported).
+  build-driver:
+    name: Driver (${{ matrix.platform }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, ARM64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Puts MSBuild on PATH. build-driver.ps1 also finds it via
+      # vswhere, but this is cheap insurance.
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # The vcxproj pins WindowsTargetPlatformVersion and
+      # KmdfIncludeVersion=1.33. windows-latest ships older SDK/WDK
+      # versions, so we install the exact one the project targets.
+      #
+      # This FWLink points at the WDK 10.0.26100 installer. If it ever
+      # 404s, refresh from:
+      #   https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk
+      - name: Install WDK ${{ env.WDK_VERSION }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wdkUrl    = "https://go.microsoft.com/fwlink/?linkid=2272234"
+          $installer = Join-Path $env:RUNNER_TEMP "wdksetup.exe"
+
+          Write-Host "Downloading WDK installer from $wdkUrl ..."
+          Invoke-WebRequest -Uri $wdkUrl -OutFile $installer -UseBasicParsing
+
+          Write-Host "Running WDK installer (quiet, several minutes)..."
+          $proc = Start-Process -FilePath $installer `
+              -ArgumentList "/features", "+", "/q", "/norestart", "/ceip", "off" `
+              -Wait -PassThru -NoNewWindow
+          # 3010 == "success, reboot requested". Headers/libs/tools are
+          # already on disk at that point — no reboot needed for a CI
+          # build, we just consume the files directly.
+          if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "WDK installer failed: exit $($proc.ExitCode)"
+          }
+
+          # Verify the exact bits the vcxproj will try to consume, for
+          # this job's architecture.
+          $wdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $arch    = "${{ matrix.platform }}"
+          $needed = @(
+              "$wdkRoot\Include\$env:WDK_VERSION\km",
+              "$wdkRoot\Include\wdf\kmdf\1.33",
+              "$wdkRoot\Lib\$env:WDK_VERSION\km\$arch",
+              "$wdkRoot\Lib\wdf\kmdf\$arch\1.33"
+          )
+          foreach ($p in $needed) {
+              if (-not (Test-Path $p)) {
+                  throw "WDK install incomplete — missing: $p"
+              }
+          }
+          Write-Host "WDK $env:WDK_VERSION + KMDF 1.33 verified for $arch."
+
+      # Cross-compiling the driver to ARM64 needs the MSVC ARM64
+      # toolset. build-driver.ps1 preflights this and fails with a
+      # precise message, but installing it here keeps the job green on
+      # images that don't ship it.
+      - name: Ensure MSVC ARM64 toolset
+        if: matrix.platform == 'ARM64'
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
+          if ($found) {
+              Write-Host "ARM64 toolset present: $($found[0].FullName)"
+              exit 0
+          }
+          Write-Host "ARM64 toolset missing — installing via VS Installer (slow)..."
+          $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $p = Start-Process -FilePath $vsInstaller -Wait -PassThru -NoNewWindow -ArgumentList @(
+              "modify", "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+              "--quiet", "--norestart", "--nocache"
+          )
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+              throw "VS Installer failed to add the ARM64 toolset: exit $($p.ExitCode)"
+          }
+
+      # build-driver.ps1 creates a self-signed cert, runs MSBuild,
+      # signs the .sys, generates a .cat via Inf2Cat (with the correct
+      # per-architecture /os: value), and signs that too. Runner is
+      # admin on windows-latest, so LocalMachine cert store writes work.
+      - name: Build & test-sign driver (${{ matrix.platform }})
+        shell: pwsh
+        run: scripts/build-driver.ps1 -Platform ${{ matrix.platform }}
+
+      - name: Upload driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostcom-driver-${{ matrix.platform }}
+          path: |
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom.sys
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom.inf
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom.cat
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom.pdb
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom-port.inf
+            src/driver/build/${{ matrix.platform }}/Release/ghostcom-port.cat
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
