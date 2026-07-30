@@ -17,9 +17,13 @@ binding is a self-contained, independently publishable package.
 |---------|----------|--------|-------------|
 | [`src/driver`](src/driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
 | [`src/node`](src/node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
-| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Skeleton | Pure-Rust crate. Protocol definitions today; full API being extracted from the Node addon. |
+| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Skeleton | Pure-Rust crate. Protocol definitions only — no working API yet. |
 
-Planned: `src/python/`, `src/csharp/`.
+Nothing has been published to any registry yet; "Shipped" above means
+"works from a source checkout". Publishing is blocked on driver signing.
+
+Planned but **not started** — no code exists for these: `src/python/`,
+`src/csharp/`.
 
 Supporting directories:
 
@@ -81,12 +85,9 @@ must bump `GCOM_PROTOCOL_VERSION_MAJOR`.
 
 ## Getting started
 
-Most users want a published package, not this repo:
-
-```bash
-npm install ghostcom      # Node.js / Bun
-cargo add ghostcom        # Rust (protocol definitions only, for now)
-```
+Neither package is on a registry yet, so building from source is
+currently the only option. Once driver signing is sorted, the intended
+entry points are `npm install ghostcom` and `cargo add ghostcom`.
 
 ### Building from source
 
@@ -122,7 +123,7 @@ run `bun run scripts/build.ts help` for the full list.
 | `bun run build:driver` | Build + self-sign the KMDF driver |
 | `bun run build:node` | Build the napi addon and compile TypeScript |
 | `bun run build:rust` | Build the pure-Rust crate |
-| `bun run stage:driver` | Copy signed driver binaries into each package's `driver/` |
+| `bun run stage:driver` | Copy driver binaries into each package's `driver/` (does not sign) |
 | `bun run pack:node` | Stage driver, build, and `npm pack` `src/node` |
 | `bun run pack:rust` | Stage driver and `cargo package` `src/rust` |
 | `bun run install:driver` | Install the built driver on this machine |
@@ -136,31 +137,51 @@ build` is exactly what a single-binding release pipeline would call.
 
 ## Driver distribution
 
-The driver is **not** published as its own package. Each binding bundles
-signed driver binaries for the architectures it supports:
+> **Nothing here is publishable yet.** There is no code signing
+> solution, so no package can ship a driver that loads on a normal
+> machine. The mechanism below (bundle + stage) is built and working;
+> the signing it depends on is not. See [Signing](#signing).
 
-1. CI builds the driver for x64 and ARM64 via MSBuild
-2. CI submits it for EV code signing (Azure SignTool + Key Vault, or
-   Microsoft attestation signing)
-3. `bun run stage:driver` copies the signed artifacts into each
-   package's `driver/{x64,arm64}/`
-4. Each package's manifest ships those files — `files` for npm,
-   `include` for Cargo
+The driver is **not** published as its own package. Instead each binding
+bundles driver binaries for the architectures it supports:
 
+| Step | Status |
+|------|--------|
+| Build the driver for x64 via MSBuild | Working |
+| Build for ARM64 | Not set up — no cross toolchain configured |
+| Sign for distribution | **Not set up** — see below |
+| `bun run stage:driver` copies binaries into each package's `driver/{x64,arm64}/` | Working |
+| Package manifests ship those files (`files` for npm, `include` for Cargo) | Working |
+
+`stage:driver` copies whatever is in the driver build tree. Today that
+is a **test-signed** binary, which loads only with test signing enabled.
 Those `driver/` directories are gitignored; they exist only during a
 build or publish.
 
 ### Signing
 
-For development the driver is self-signed and requires test signing
-mode. For production distribution:
+**Current state: development only.** `scripts/build-driver.ps1` creates
+a throwaway self-signed certificate (`GhostCOMTestCert`) and signs the
+`.sys` and `.cat` with it. That binary loads only on a machine with:
+
+```powershell
+bcdedit /set testsigning on   # reboot required; Secure Boot must be OFF
+```
+
+CI does the same with a cert that never leaves the runner, which proves
+the driver is well-formed and signable — nothing more.
+
+**To actually distribute**, all of this still has to be done:
 
 1. Obtain an EV code signing certificate
 2. Run the driver through Microsoft's [Hardware Lab Kit (HLK)](https://learn.microsoft.com/en-us/windows-hardware/test/hlk/)
 3. Submit for [attestation signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation) via the Hardware Dev Center
+4. Wire the signing step into CI (e.g. Azure SignTool + Azure Key Vault)
+   between the build and `stage:driver`
 
-A UMDF v2 port, which needs only standard Authenticode signing, is an
-alternative worth considering.
+A UMDF v2 port, which needs only standard Authenticode signing and no
+attestation, is an alternative worth evaluating before committing to
+the EV/HLK path.
 
 ## Roadmap
 
@@ -177,8 +198,10 @@ refactoring the napi or TypeScript layers.
   daemon to create discoverable `/dev/cu.GhostCOM<N>` symlinks. Kernel
   extensions are explicitly **not** on the roadmap due to Apple's
   deprecation of kexts.
+- **Code signing** — the blocker for publishing anything at all. See
+  [Signing](#signing).
 - **More bindings** — Python and C# packages, each bundling the same
-  signed driver.
+  driver.
 
 Full design, tradeoffs, and phased rollout plan live in
 [`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md).

@@ -22,9 +22,14 @@ package** (`npm install ghostcom`) — see
 
 ## Driver binaries
 
-Published copies of this crate bundle signed driver binaries under
-`driver/<arch>/`, staged at pack time by
-`bun run scripts/build.ts stage:driver`. They are absent from a source
+> **Not published yet.** This crate is not on crates.io. Publishing is
+> blocked on driver code signing, which has not been set up — a driver
+> bundled today would be test-signed and would not load without
+> `bcdedit /set testsigning on`.
+
+The packaging mechanism exists: `bun run scripts/build.ts stage:driver`
+copies driver binaries into `driver/<arch>/` at pack time, and
+`Cargo.toml`'s `include` ships them. They are absent from a source
 checkout — build them with `bun run build:driver` at the repository
 root.
 

@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
  * Locating the kernel driver at runtime.
  *
  * The driver is not published as its own package — each language
- * binding bundles signed binaries for the architectures it supports.
+ * binding bundles binaries for the architectures it supports.
+ *
+ * NOTE: no code signing solution exists yet, so nothing is actually
+ * published. Everything found today comes from a local build and is
+ * test-signed (`fromSourceTree` will be true). This module is the
+ * lookup half of a distribution story whose signing half is missing.
  * For the npm package that means a `driver/<arch>/` directory sitting
  * next to `dist/`, populated at publish time by
  * `scripts/build.ts stage:driver` and gitignored in between.
@@ -16,7 +21,7 @@ import { fileURLToPath } from "node:url";
  * and the tests working before anything has ever been packed.
  */
 
-/** Architectures we ship a signed driver for. */
+/** Architectures the driver targets. */
 export type DriverArch = "x64" | "arm64";
 
 export interface BundledDriver {

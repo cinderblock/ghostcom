@@ -53,8 +53,15 @@ await port.destroy();
 ## Prerequisites
 
 GhostCOM requires a kernel-mode driver to create real COM port devices.
-Published versions of this package bundle signed driver binaries under
-`driver/<arch>/`; use `requireBundledDriver()` to locate them.
+
+> **Not published yet.** This package is not on npm, because there is no
+> code signing solution in place — a driver bundled today would be
+> test-signed and would not load without `bcdedit /set testsigning on`.
+> Building from a checkout is currently the only option.
+
+Once signing exists, published versions will bundle signed driver
+binaries under `driver/<arch>/`; `requireBundledDriver()` already knows
+how to locate them.
 
 Working from a checkout, build and install the driver yourself — see
 [`src/driver/README.md`](../driver/README.md). From the repo root:

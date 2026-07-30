@@ -3,9 +3,13 @@
 The KMDF kernel-mode driver that backs every GhostCOM language binding.
 
 This is **shared infrastructure, not a published package**. Bindings
-bundle signed binaries built from this directory — see
+bundle binaries built from this directory — see
 [Driver distribution](../../README.md#driver-distribution) in the root
 README.
+
+> No code signing solution is set up yet. Builds are self-signed with a
+> throwaway test certificate and require `bcdedit /set testsigning on`,
+> which is why nothing is published to a registry.
 
 ## Devices
 

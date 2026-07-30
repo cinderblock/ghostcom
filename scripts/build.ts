@@ -6,7 +6,7 @@
  * bun run build` works on its own, and that is what a release pipeline
  * for a single binding would call. This script is the convenience layer
  * on top: it knows the set of packages, the order they build in, and
- * how signed driver binaries get staged into each one before publish.
+ * how driver binaries get staged into each one before publish.
  *
  * Usage:
  *   bun run scripts/build.ts <command> [args...]
@@ -28,8 +28,14 @@ const DRIVER_DIR = path.join(ROOT, "src", "driver");
 const NODE_DIR = path.join(ROOT, "src", "node");
 const RUST_DIR = path.join(ROOT, "src", "rust");
 
-/* Packages that bundle signed driver binaries at publish time. Each
- * gets a gitignored driver/ directory populated by `stage:driver`. */
+/* Packages that bundle driver binaries at publish time. Each gets a
+ * gitignored driver/ directory populated by `stage:driver`.
+ *
+ * NOTE: "signed" is not yet true in any distributable sense — there is
+ * no code signing solution set up. build-driver.ps1 self-signs with a
+ * throwaway test cert, so staged binaries only load on machines with
+ * test signing enabled. Nothing here is publishable until that is
+ * fixed; see "Signing" in the root README. */
 const BUNDLING_PACKAGES = [NODE_DIR, RUST_DIR];
 
 /* MSBuild platform name → the directory name we stage it under. The
@@ -99,8 +105,12 @@ function buildRust(): void {
 }
 
 /**
- * Copy signed driver binaries out of the driver build tree and into
- * each bundling package's driver/<arch>/ directory.
+ * Copy driver binaries out of the driver build tree and into each
+ * bundling package's driver/<arch>/ directory.
+ *
+ * Copies whatever the build produced — this does not sign anything and
+ * does not check that anything signed it. Today that means test-signed
+ * binaries. See BUNDLING_PACKAGES above.
  *
  * Missing architectures are reported and skipped rather than fatal —
  * building ARM64 requires a cross toolchain that most dev boxes don't
@@ -220,11 +230,11 @@ const COMMANDS: Record<string, { describe: string; run: (a: string[]) => void }>
       buildRust();
     },
   },
-  "build:driver": { describe: "Build + sign the KMDF driver", run: buildDriver },
+  "build:driver": { describe: "Build + test-sign the KMDF driver", run: buildDriver },
   "build:node": { describe: "Build the napi addon and compile TypeScript", run: buildNode },
   "build:rust": { describe: "Build the pure-Rust crate", run: buildRust },
   "stage:driver": {
-    describe: "Copy signed driver binaries into each package's driver/",
+    describe: "Copy driver binaries into each package's driver/ (no signing)",
     run: stageDriver,
   },
   "pack:node": { describe: "Stage driver, build, and `npm pack` src/node", run: packNode },
