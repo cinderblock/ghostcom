@@ -57,8 +57,9 @@ function getBinding(): NativeControlBinding {
   } catch (cause) {
     throw new Error(
       "Failed to load the GhostCOM native addon. " +
-        "Ensure the addon is built (`bun run build:addon`) and " +
-        "the gcom driver is installed (`bun run install:driver`).",
+        "Ensure the addon is built (`bun run build:node` at the repo " +
+        "root, or `bun run build:addon` inside src/node) and the gcom " +
+        "driver is installed (`bun run install:driver` at the repo root).",
       { cause },
     );
   }

@@ -6,10 +6,10 @@
  * applications without physical hardware.
  *
  * Usage:
- *   bun run examples/pair.ts [port-a] [port-b]
+ *   bun run src/node/examples/pair.ts [port-a] [port-b]
  */
 
-import { createPort } from "../src/index.js";
+import { createPort } from "../ts/index.js";
 
 const portA = parseInt(process.argv[2] ?? "10", 10);
 const portB = parseInt(process.argv[3] ?? "11", 10);

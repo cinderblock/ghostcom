@@ -1,0 +1,26 @@
+[package]
+name = "ghostcom"
+version = "0.1.0"
+edition = "2021"
+description = "Virtual COM port creation for Windows — protocol definitions for the GhostCOM KMDF driver"
+license = "MIT"
+repository = "https://github.com/cinderblock/node-null"
+readme = "README.md"
+keywords = ["serial", "com-port", "virtual-serial", "windows", "kmdf"]
+categories = ["hardware-support", "os::windows-apis"]
+
+# The signed driver binaries staged into driver/ by
+# `bun run stage:driver` are build products, not sources, so they are
+# gitignored — but they must ship in the published crate.
+include = ["src/**/*", "README.md", "LICENSE", "driver/**/*"]
+
+[dependencies]
+# Intentionally empty.
+#
+# This crate currently carries only the wire protocol and IOCTL codes,
+# which are plain `#[repr(C)]` types over `std`. `windows` and an error
+# library get added when the actual device I/O lands — pulling them in
+# ahead of a caller would be dependency weight for nothing.
+
+[lints.rust]
+missing_docs = "warn"

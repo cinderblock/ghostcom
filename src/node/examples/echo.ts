@@ -6,10 +6,10 @@
  * etc.) and type — your characters will be echoed back.
  *
  * Usage:
- *   bun run examples/echo.ts [port-number]
+ *   bun run src/node/examples/echo.ts [port-number]
  */
 
-import { createPort, SignalChanged } from "../src/index.js";
+import { createPort, SignalChanged } from "../ts/index.js";
 
 const portNumber = parseInt(process.argv[2] ?? "10", 10);
 

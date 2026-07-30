@@ -46,10 +46,19 @@ STOPPABLE. Use `devcon restart` or `pnputil /remove-device` instead.
 If step 1 or 2 creates a zombie → reboot is the only fix.
 
 ### The build system
-- Driver: `powershell -Command "cmd /c 'build-driver.cmd'"` (needs VS dev env)
-- Build script: `scripts/build-driver.ps1` (handles MSBuild + signing + catalog)
-- Addon: `bunx napi build --manifest-path addon/Cargo.toml --release -o addon`
-- TypeScript: `bunx tsc`
+This is a Bun **workspace monorepo**. Root scripts delegate to
+`scripts/build.ts` — run `bun run scripts/build.ts help` for the list.
+- Everything: `bun run build` (driver → node → rust)
+- Driver: `bun run build:driver` → `scripts/build-driver.ps1`
+  (handles MSBuild + signing + catalog)
+- Node binding: `bun run build:node`, or inside `src/node/`:
+  `bunx napi build --manifest-path addon/Cargo.toml --release -o addon`
+  followed by `bunx tsc -p tsconfig.json`
+- Rust crate: `bun run build:rust`
+- Typecheck: `bun run typecheck`
+
+Each package under `src/` is independently buildable; `cd src/node &&
+bun run build` works standalone.
 
 ### Signing
 - Test cert name: `NodeNullTest` (or `GhostCOMTestCert` from build script)
@@ -59,10 +68,27 @@ If step 1 or 2 creates a zombie → reboot is the only fix.
 
 ## Architecture
 
-Three layers:
-1. **KMDF kernel driver** (`driver/src/`) — creates virtual COM ports
-2. **Rust native addon** (`addon/src/`) — bridges driver to Node.js via N-API
-3. **TypeScript API** (`src/`) — user-facing API
+Monorepo: one shared kernel driver, one self-contained publishable
+package per language binding.
+
+```
+src/driver/            KMDF kernel driver (C) — shared, not published alone
+src/node/              npm package "ghostcom"
+  ├── addon/           Rust napi-rs native addon
+  ├── ts/              TypeScript library source
+  ├── examples/        runnable examples
+  └── tests/           integration tests (run from root: `bun run test`)
+src/rust/              crates.io "ghostcom" — skeleton, protocol types only
+```
+
+Three layers in the Node binding:
+1. **KMDF kernel driver** (`src/driver/src/`) — creates virtual COM ports
+2. **Rust native addon** (`src/node/addon/src/`) — bridges driver to Node.js via N-API
+3. **TypeScript API** (`src/node/ts/`) — user-facing API
+
+`src/driver/src/ioctls.h` is the canonical IOCTL protocol definition.
+`src/node/addon/src/wire.rs` and `src/rust/src/wire.rs` are hand-kept
+mirrors of it — change all three together.
 
 The driver creates two device types per virtual port:
 - COM port device (`\\.\COM<N>`) — external apps open this

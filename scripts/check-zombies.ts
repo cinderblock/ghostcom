@@ -30,8 +30,8 @@ import {
   nativeListPorts,
   nativeDestroyPort,
   nativeIsDriverAvailable,
-} from "../src/control.js";
-import type { PortInfo } from "../src/types.js";
+} from "../src/node/ts/control.js";
+import type { PortInfo } from "../src/node/ts/types.js";
 
 // --- argument parsing -----------------------------------------------------
 

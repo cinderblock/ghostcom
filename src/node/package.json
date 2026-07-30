@@ -1,0 +1,47 @@
+{
+  "name": "ghostcom",
+  "version": "0.1.0",
+  "description": "Virtual COM port creation for Node.js and Bun on Windows — high-performance native duplex streams with tappable serial control signals",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "addon/ghostcom.node",
+    "addon/index.d.ts",
+    "driver/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:addon": "napi build --manifest-path addon/Cargo.toml --release -o addon && powershell -Command \"if (Test-Path addon/ghostcom.win32-x64-msvc.node) { Copy-Item addon/ghostcom.win32-x64-msvc.node addon/ghostcom.node -Force }\"",
+    "build:addon:debug": "napi build --manifest-path addon/Cargo.toml -o addon && powershell -Command \"if (Test-Path addon/ghostcom.win32-x64-msvc.node) { Copy-Item addon/ghostcom.win32-x64-msvc.node addon/ghostcom.node -Force }\"",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "bun run build:addon && bun run build:ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rimraf dist addon/target addon/*.node"
+  },
+  "napi": {
+    "binaryName": "ghostcom",
+    "targets": [
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc"
+    ]
+  },
+  "devDependencies": {
+    "serialport": "^12.0.0"
+  },
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

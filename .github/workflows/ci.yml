@@ -81,19 +81,18 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            addon/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('addon/Cargo.lock') }}
+            src/node/addon/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src/node/addon/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
       - name: Install JS deps
         run: bun install
 
-      - name: Build addon (release)
-        run: bun run build:addon
-
-      - name: Build TypeScript
-        run: bun run build:ts
+      # Root script delegates to scripts/build.ts, which builds the
+      # napi addon and then compiles TypeScript inside src/node.
+      - name: Build node package (addon + TypeScript)
+        run: bun run build:node
 
       # Gated on manual dispatch + checkbox. Never fires on push/PR.
       - name: Upload addon artifact
@@ -102,16 +101,56 @@ jobs:
         with:
           name: ghostcom-addon-${{ github.sha }}
           path: |
-            addon/ghostcom.node
-            addon/ghostcom.win32-x64-msvc.node
-            addon/index.js
-            addon/index.d.ts
-            dist/
+            src/node/addon/ghostcom.node
+            src/node/addon/ghostcom.win32-x64-msvc.node
+            src/node/addon/index.js
+            src/node/addon/index.d.ts
+            src/node/dist/
           if-no-files-found: error
           retention-days: 14
 
+  # ── Pure-Rust crate. Currently protocol definitions only, so this is
+  #    fast — but it is the thing that catches wire.rs / ioctl.rs
+  #    drifting out of sync with the addon's copies. Runs clippy with
+  #    warnings denied since the crate is small enough to keep clean.
+  build-rust:
+    name: Build Rust crate
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          # clippy only — no `cargo fmt --check`. rustfmt wants to
+          # realign the trailing comments in the mirrored wire.rs, which
+          # would diverge it from the addon copy it is kept in sync with.
+          components: clippy
+
+      - name: Cache cargo registry + crate target dir
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('src/rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rust-
+
+      - name: Build (release)
+        run: cargo build --release
+        working-directory: src/rust
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src/rust
+
   # ── Kernel driver. Builds against WDK 10.0.26100 + KMDF 1.33 to
-  #    match driver/ghostcom.vcxproj. We self-sign with a throwaway
+  #    match src/driver/ghostcom.vcxproj. We self-sign with a throwaway
   #    cert that lives only for this job — this proves the .sys is
   #    well-formed and signable, but the resulting binary is not
   #    usable on anything except this runner (cert isn't exported).
@@ -185,9 +224,9 @@ jobs:
         with:
           name: ghostcom-driver-${{ github.sha }}
           path: |
-            driver/build/x64/Release/ghostcom.sys
-            driver/build/x64/Release/ghostcom.inf
-            driver/build/x64/Release/ghostcom.cat
-            driver/build/x64/Release/ghostcom.pdb
+            src/driver/build/x64/Release/ghostcom.sys
+            src/driver/build/x64/Release/ghostcom.inf
+            src/driver/build/x64/Release/ghostcom.cat
+            src/driver/build/x64/Release/ghostcom.pdb
           if-no-files-found: error
           retention-days: 14

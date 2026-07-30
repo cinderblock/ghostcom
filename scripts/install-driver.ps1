@@ -28,12 +28,12 @@
 
 .PARAMETER DriverPath
     Path to the directory containing ghostcom.sys and ghostcom.inf.
-    Defaults to ../driver/build/x64/Release.
+    Defaults to ../src/driver/build/x64/Release.
 #>
 
 param(
     [switch]$TestSign,
-    [string]$DriverPath = (Join-Path $PSScriptRoot "..\driver\build\x64\Release")
+    [string]$DriverPath = (Join-Path $PSScriptRoot "..\src\driver\build\x64\Release")
 )
 
 $ErrorActionPreference = "Stop"

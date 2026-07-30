@@ -44,6 +44,13 @@ export {
 } from "./control.js";
 export { VirtualPortStream } from "./stream.js";
 export {
+  currentDriverArch,
+  findBundledDriver,
+  requireBundledDriver,
+  type BundledDriver,
+  type DriverArch,
+} from "./driver-path.js";
+export {
   SerialError,
   SerialEvent,
   SignalChanged,

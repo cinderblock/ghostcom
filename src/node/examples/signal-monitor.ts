@@ -6,10 +6,10 @@
  * and understanding how applications configure serial ports.
  *
  * Usage:
- *   bun run examples/signal-monitor.ts [port-number]
+ *   bun run src/node/examples/signal-monitor.ts [port-number]
  */
 
-import { createPort, SignalChanged, type SignalState } from "../src/index.js";
+import { createPort, SignalChanged, type SignalState } from "../ts/index.js";
 
 const portNumber = parseInt(process.argv[2] ?? "20", 10);
 

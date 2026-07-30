@@ -1,53 +1,38 @@
 {
-  "name": "ghostcom",
-  "version": "0.1.0",
-  "description": "Virtual COM port creation for Node.js and Bun on Windows — high-performance native duplex streams with tappable serial control signals",
+  "name": "ghostcom-monorepo",
+  "private": true,
+  "description": "Workspace root for GhostCOM — the KMDF driver plus its per-language bindings. Not published; see src/node (npm) and src/rust (crates.io).",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
-  },
-  "files": [
-    "dist/",
-    "addon/"
+  "workspaces": [
+    "src/node"
   ],
   "scripts": {
-    "build:addon": "napi build --manifest-path addon/Cargo.toml --release -o addon && powershell -Command \"if (Test-Path addon/ghostcom.win32-x64-msvc.node) { Copy-Item addon/ghostcom.win32-x64-msvc.node addon/ghostcom.node -Force }\"",
-    "build:addon:debug": "napi build --manifest-path addon/Cargo.toml -o addon && powershell -Command \"if (Test-Path addon/ghostcom.win32-x64-msvc.node) { Copy-Item addon/ghostcom.win32-x64-msvc.node addon/ghostcom.node -Force }\"",
-    "build:ts": "tsc",
-    "build": "bun run build:addon && bun run build:ts",
-    "build:driver": "powershell -ExecutionPolicy Bypass -File scripts/build-driver.ps1",
-    "install:driver": "powershell -ExecutionPolicy Bypass -File scripts/install-driver.ps1",
-    "uninstall:driver": "powershell -ExecutionPolicy Bypass -File scripts/uninstall-driver.ps1",
-    "test": "bun run scripts/run-tests.ts",
+    "build": "bun run scripts/build.ts build",
+    "build:driver": "bun run scripts/build.ts build:driver",
+    "build:node": "bun run scripts/build.ts build:node",
+    "build:rust": "bun run scripts/build.ts build:rust",
+    "stage:driver": "bun run scripts/build.ts stage:driver",
+    "pack:node": "bun run scripts/build.ts pack:node",
+    "pack:rust": "bun run scripts/build.ts pack:rust",
+    "install:driver": "bun run scripts/build.ts install:driver",
+    "uninstall:driver": "bun run scripts/build.ts uninstall:driver",
+    "test": "bun run scripts/build.ts test",
+    "typecheck": "bun run scripts/build.ts typecheck",
+    "clean": "bun run scripts/build.ts clean",
     "report": "bun run scripts/generate-allure-report.ts",
-    "report:publish": "bun run scripts/publish-allure-history.ts",
-    "typecheck": "tsc --noEmit",
-    "clean": "rimraf dist addon/target addon/*.node"
+    "report:publish": "bun run scripts/publish-allure-history.ts"
   },
-  "napi": {
-    "binaryName": "ghostcom",
-    "targets": [
-      "x86_64-pc-windows-msvc",
-      "aarch64-pc-windows-msvc"
-    ]
+  "devDependencies": {
+    "@napi-rs/cli": "^3.0.0",
+    "@types/node": "^22.0.0",
+    "allure-commandline": "^2.30.0",
+    "typescript": "^5.7.0"
   },
   "os": [
     "win32"
   ],
   "engines": {
     "node": ">=18"
-  },
-  "devDependencies": {
-    "@napi-rs/cli": "^3.0.0",
-    "@types/node": "^22.0.0",
-    "allure-commandline": "^2.30.0",
-    "serialport": "^12.0.0",
-    "typescript": "^5.7.0"
   },
   "license": "MIT"
 }

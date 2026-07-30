@@ -33,40 +33,40 @@ import {
 } from "./detect-crash.ts";
 
 const TESTS = [
-  "tests/e2e.test.ts",
-  "tests/compat.test.ts",
-  "tests/enumeration.test.ts",
-  "tests/robustness.test.ts",
-  "tests/port-selection.test.ts",
-  "tests/error-injection.test.ts",
+  "src/node/tests/e2e.test.ts",
+  "src/node/tests/compat.test.ts",
+  "src/node/tests/enumeration.test.ts",
+  "src/node/tests/robustness.test.ts",
+  "src/node/tests/port-selection.test.ts",
+  "src/node/tests/error-injection.test.ts",
   // Throughput coverage: sustained 1 MB/s and 10 MB/s in each direction
   // plus bidirectional concurrency. Floor-asserted so regressions fail
   // the suite. Runs before the scaling tests because it owns exactly
   // one port at a time — a clean, predictable driver state to warm on.
-  "tests/throughput.test.ts",
+  "src/node/tests/throughput.test.ts",
   // Port-scaling coverage: 10, 25, 50, and 64 (driver max) back-to-back
   // creates, plus a probe that documents the current GCOM_MAX_PORTS cap.
   // Run last of the custom tests so we know the driver's slot table is
   // healthy before hammering it.
-  "tests/port-scaling.test.ts",
+  "src/node/tests/port-scaling.test.ts",
   // Bun × serialport regression tracker — expected to fail today
   // (uv_async_send from CreateThread doesn't wake Bun's loop; see
   // ISSUES.md). When Bun fixes it, these tests start passing and we
   // notice immediately. Kept in the Bun suite so the report surfaces it.
-  "tests/serialport-pkg.bun.test.ts",
+  "src/node/tests/serialport-pkg.bun.test.ts",
 ];
 
 /* Hygiene check — run separately at the very end so it catches leaks
  * from both bun-test and node-test phases. Lives outside TESTS because
  * the TESTS loop runs before the node-test loop; the hygiene file
  * isn't fully populated until all other tests have completed. */
-const HYGIENE_TEST = "tests/suite-hygiene.test.ts";
+const HYGIENE_TEST = "src/node/tests/suite-hygiene.test.ts";
 
 // Node × serialport — the "does it actually work?" suite, run under
 // `node --test` rather than `bun test`. Skipped gracefully when Node
 // is not on PATH so Bun-only machines keep working.
 const NODE_TESTS = [
-  "tests/serialport-pkg.node.test.mjs",
+  "src/node/tests/serialport-pkg.node.test.mjs",
 ];
 
 const ROOT = path.resolve(".");
@@ -74,7 +74,8 @@ const RESULTS_DIR = path.join(ROOT, "allure-results");
 const REPORT_DIR  = path.join(ROOT, "allure-report");
 const ALLURE_PORT = 4040;
 
-/* Where we record per-file leak diffs; read by tests/suite-hygiene.test.ts. */
+/* Where we record per-file leak diffs; read by
+ * src/node/tests/suite-hygiene.test.ts. */
 const HYGIENE_FILE = path.join(RESULTS_DIR, ".hygiene-leaks.json");
 
 // ── Port-leak tracking ─────────────────────────────────────────
@@ -173,7 +174,7 @@ function killOrphanBun() {
 function runCleanup() {
   console.log("── cleanup ports ──");
   for (let round = 0; round < 3; round++) {
-    const r = spawnSync("bun", ["run", "tests/cleanup.js"], {
+    const r = spawnSync("bun", ["run", "src/node/tests/cleanup.js"], {
       stdio: "inherit",
       shell: true,
     });
@@ -294,7 +295,7 @@ writeFileSync(HYGIENE_FILE, "[]");
 // extends protection to the idle ones too.
 //
 // Propagation: written to an env var so every child
-// `bun run tests/cleanup.js` inherits the same list. Keyed by
+// `bun run src/node/tests/cleanup.js` inherits the same list. Keyed by
 // companionIndex (stable per port while the port exists; never
 // reused for a different port).
 const baseline = listPortsSafe();

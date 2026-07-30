@@ -25,7 +25,7 @@
  *   • Terminal → "Local line editing: Force off"
  */
 
-import { createPort, SignalChanged, type SignalState } from "../src/index.js";
+import { createPort, SignalChanged, type SignalState } from "../ts/index.js";
 
 // --- argument parsing -----------------------------------------------------
 
