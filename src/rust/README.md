@@ -3,22 +3,64 @@
 Virtual COM port creation for Windows, backed by the GhostCOM KMDF
 kernel driver.
 
-## Status: skeleton
+## Status: control operations work; data path in progress
 
-This crate currently publishes only the **protocol surface**:
+Implemented and verified against a running driver:
 
+- [`Control`] — open the control device, query the driver version,
+  list ports, create and destroy ports
 - [`wire`] — the `#[repr(C)]` request/response payloads
 - [`ioctl`] — the `IOCTL_GCOM_*` control codes
 - [`error`] — the crate's error type
+- a `ghostcom` CLI (see below)
 
-That is enough to drive the device by hand through `DeviceIoControl`,
-but there is no high-level API yet. `Port`, `PortStream`, and signal
-watching are being extracted incrementally from the Node binding's
-napi-rs addon, which today holds the complete implementation.
+**Not implemented yet**: opening a port's companion device, reading and
+writing bytes, and watching signal changes. Those are being extracted
+incrementally from the Node binding's napi-rs addon, which today holds
+the complete implementation. Progress is tracked in
+`plans/rust-cli.md`.
 
-**If you want a working GhostCOM integration right now, use the Node.js
-package** (`npm install ghostcom`) — see
-[`src/node`](../node/) in the repository.
+**If you need a full GhostCOM integration right now, use the Node.js
+package** — see [`src/node`](../node/) in the repository.
+
+## CLI
+
+A small binary for trying GhostCOM by hand. It sits behind the `cli`
+feature so library consumers don't inherit `clap`:
+
+```bash
+cargo install ghostcom --features cli
+```
+
+```
+ghostcom status                   # is the driver installed and reachable?
+ghostcom version                  # driver and protocol version
+ghostcom list                     # active virtual ports
+ghostcom create [--number N]      # create a port (0 = auto-assign)
+ghostcom destroy <companion-idx>  # tear one down
+```
+
+```console
+$ ghostcom create --number 51
+Created COM51 (companion index 51)
+Destroy it with:  ghostcom destroy 51
+
+$ ghostcom list
+PORT     COMPANION  COM-OPEN  COMPANION-OPEN
+COM51    51         no        no
+```
+
+Byte passthrough — the eventual default mode — is not implemented yet;
+running `ghostcom` with no subcommand says so rather than pretending.
+
+### Other platforms
+
+The crate and the CLI build and run on Linux and macOS, where they
+compile against an `unsupported` backend: every operation returns
+`Error::UnsupportedPlatform`, and the CLI exits with code 3 and a clear
+message. This keeps the platform-neutral layers honest and is enforced
+in CI — it does not mean GhostCOM works there. See
+`plans/linux-macos-implementation.md`.
 
 ## Driver binaries
 

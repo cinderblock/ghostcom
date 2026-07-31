@@ -2,25 +2,45 @@
 name = "ghostcom"
 version = "0.1.0"
 edition = "2021"
-description = "Virtual COM port creation for Windows — protocol definitions for the GhostCOM KMDF driver"
+description = "Virtual COM port creation for Windows — library and CLI for the GhostCOM KMDF driver"
 license = "MIT"
 repository = "https://github.com/cinderblock/node-null"
 readme = "README.md"
 keywords = ["serial", "com-port", "virtual-serial", "windows", "kmdf"]
-categories = ["hardware-support", "os::windows-apis"]
+categories = ["hardware-support", "os::windows-apis", "command-line-utilities"]
 
-# The signed driver binaries staged into driver/ by
-# `bun run stage:driver` are build products, not sources, so they are
-# gitignored — but they must ship in the published crate.
+# The driver binaries staged into driver/ by `bun run stage:driver` are
+# build products, not sources, so they are gitignored — but they must
+# ship in the published crate.
 include = ["src/**/*", "README.md", "LICENSE", "driver/**/*"]
 
+[features]
+default = []
+# The `ghostcom` binary. Kept behind a feature so that library
+# consumers do not inherit clap in their dependency tree.
+#   cargo install ghostcom --features cli
+cli = ["dep:clap"]
+
+[[bin]]
+name = "ghostcom"
+path = "src/bin/ghostcom.rs"
+required-features = ["cli"]
+
 [dependencies]
-# Intentionally empty.
-#
-# This crate currently carries only the wire protocol and IOCTL codes,
-# which are plain `#[repr(C)]` types over `std`. `windows` and an error
-# library get added when the actual device I/O lands — pulling them in
-# ahead of a caller would be dependency weight for nothing.
+clap = { version = "4", features = ["derive"], optional = true }
+
+# Windows device I/O. Version and feature set deliberately match
+# src/node/addon/Cargo.toml so the two implementations behave
+# identically against the driver.
+[target.'cfg(target_os = "windows")'.dependencies.windows]
+version = "0.58"
+features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Threading",
+  "Win32_Security",
+]
 
 [lints.rust]
 missing_docs = "warn"

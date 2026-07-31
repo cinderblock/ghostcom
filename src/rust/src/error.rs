@@ -4,15 +4,43 @@ use std::fmt;
 
 /// Errors produced while talking to the GhostCOM driver.
 ///
-/// Deliberately hand-rolled rather than derived with `thiserror`: this
-/// crate has no dependencies yet, and one enum does not justify adding
-/// the first one. Swap in `thiserror` when the variant count grows.
+/// Deliberately hand-rolled rather than derived with `thiserror`: the
+/// crate's only other dependencies are `windows` (platform) and `clap`
+/// (CLI feature), and one enum does not justify a third. Swap in
+/// `thiserror` if the variant count grows much further.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The driver is not installed, or the control device could not be
-    /// opened.
-    DriverUnavailable,
+    /// This build has no GhostCOM backend. The driver is Windows-only
+    /// today; see `plans/linux-macos-implementation.md`.
+    UnsupportedPlatform,
+
+    /// A device could not be opened. Most often this means the driver
+    /// is not installed, or another process holds the control device.
+    DeviceOpen {
+        /// The device path that failed to open.
+        path: String,
+        /// Underlying OS error.
+        source: std::io::Error,
+    },
+
+    /// A `DeviceIoControl` call failed.
+    Ioctl {
+        /// The IOCTL code that failed.
+        code: u32,
+        /// Underlying OS error.
+        source: std::io::Error,
+    },
+
+    /// The driver returned less data than the protocol requires.
+    ShortResponse {
+        /// What was being requested, for the message.
+        what: &'static str,
+        /// Bytes the driver actually returned.
+        got: usize,
+        /// Bytes the protocol requires.
+        expected: usize,
+    },
 
     /// The driver speaks a protocol major version this crate does not
     /// understand.
@@ -30,9 +58,24 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DriverUnavailable => {
-                write!(f, "GhostCOM driver is not installed or not reachable")
+            Self::UnsupportedPlatform => write!(
+                f,
+                "GhostCOM is only implemented for Windows; this build has no driver backend"
+            ),
+            Self::DeviceOpen { path, source } => {
+                write!(f, "could not open {path}: {source}")
             }
+            Self::Ioctl { code, source } => {
+                write!(f, "IOCTL 0x{code:08X} failed: {source}")
+            }
+            Self::ShortResponse {
+                what,
+                got,
+                expected,
+            } => write!(
+                f,
+                "driver returned a short {what} response: {got} bytes, expected at least {expected}"
+            ),
             Self::ProtocolMismatch { driver, expected } => write!(
                 f,
                 "GhostCOM protocol mismatch: driver speaks v{driver}, this crate expects v{expected}"
@@ -45,7 +88,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) => Some(e),
+            Self::Io(e) | Self::DeviceOpen { source: e, .. } | Self::Ioctl { source: e, .. } => {
+                Some(e)
+            }
             _ => None,
         }
     }

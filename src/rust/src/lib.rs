@@ -31,7 +31,9 @@
 
 #![doc(html_root_url = "https://docs.rs/ghostcom")]
 
+pub mod control;
 pub mod error;
+pub mod sys;
 
 // `ioctl` and `wire` are hand-kept mirrors of the napi addon's
 // equivalents (and, through them, of the driver's `ioctls.h`). They
@@ -45,4 +47,6 @@ pub mod ioctl;
 #[allow(missing_docs)]
 pub mod wire;
 
+pub use control::{Control, MAX_PORTS};
 pub use error::{Error, Result};
+pub use sys::{BACKEND, SUPPORTED};
