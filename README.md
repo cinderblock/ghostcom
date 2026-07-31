@@ -17,7 +17,7 @@ binding is a self-contained, independently publishable package.
 |---------|----------|--------|-------------|
 | [`src/driver`](src/driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
 | [`src/node`](src/node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
-| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops and byte passthrough work; signal watching is not implemented yet. |
+| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops, byte passthrough and signal watching work; error injection and drop policy do not. |
 
 Nothing has been published to any registry yet; "Shipped" above means
 "works from a source checkout". Publishing is blocked on driver signing.
@@ -169,11 +169,14 @@ cd src/rust && cargo build --release --features cli
 ghostcom status                  # is the driver loaded?
 ghostcom list                    # active virtual ports
 ghostcom --number 53             # create COM53, then pipe stdin <-> port
+ghostcom --number 53 --signals   # ...and log baud/DTR/RTS changes to stderr
+ghostcom --number 53 --format json   # data + signals as one JSON stream
 ```
 
-stdout carries port bytes only (status goes to stderr), so
-`ghostcom --number 53 > capture.bin` records exactly what the external
-application sent. See [`src/rust/README.md`](src/rust/README.md).
+stdout carries port bytes only (status and, in raw mode, signals go to
+stderr), so `ghostcom --number 53 > capture.bin` records exactly what
+the external application sent. See
+[`src/rust/README.md`](src/rust/README.md).
 
 ## Driver distribution
 
