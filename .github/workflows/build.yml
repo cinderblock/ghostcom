@@ -270,7 +270,7 @@ jobs:
         working-directory: rust
 
   # ── Kernel driver, one job per architecture. Builds against
-  #    WDK 10.0.26100 + KMDF 1.33 to match driver/ghostcom.vcxproj.
+  #    WDK 10.0.26100 + KMDF 1.33 to match driver/windows/ghostcom.vcxproj.
   #    We self-sign with a throwaway cert that lives only for this job —
   #    this proves the .sys is well-formed and signable, but the
   #    resulting binary is NOT usable on anything except a test-signing
@@ -375,11 +375,11 @@ jobs:
         with:
           name: ghostcom-driver-${{ matrix.platform }}
           path: |
-            driver/build/${{ matrix.platform }}/Release/ghostcom.sys
-            driver/build/${{ matrix.platform }}/Release/ghostcom.inf
-            driver/build/${{ matrix.platform }}/Release/ghostcom.cat
-            driver/build/${{ matrix.platform }}/Release/ghostcom.pdb
-            driver/build/${{ matrix.platform }}/Release/ghostcom-port.inf
-            driver/build/${{ matrix.platform }}/Release/ghostcom-port.cat
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom.sys
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom.inf
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom.cat
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom.pdb
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom-port.inf
+            driver/windows/build/${{ matrix.platform }}/Release/ghostcom-port.cat
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}

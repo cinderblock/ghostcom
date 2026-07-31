@@ -1,6 +1,6 @@
 """Wire protocol structures.
 
-Hand-kept mirror of ``driver/src/ioctls.h``, which is the canonical
+Hand-kept mirror of ``driver/windows/src/ioctls.h``, which is the canonical
 definition. The Rust copies live at ``node/addon/src/wire.rs`` and
 ``rust/src/wire.rs``; a change to any of them must be applied to all.
 

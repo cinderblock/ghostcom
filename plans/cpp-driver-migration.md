@@ -1,7 +1,7 @@
 # KMDF Driver: Incremental Migration to Modern C++
 
 **Status:** Planned — not yet started. The driver currently compiles as C
-(`driver/src/*.c`) and passes 23/23 core tests as of v0.48.3.
+(`driver/windows/src/*.c`) and passes 23/23 core tests as of v0.48.3.
 
 ---
 
@@ -19,7 +19,7 @@ destroy-path races (v0.49.1.4)")
 
 ### Source size
 
-Measured with `wc -l` on `driver/src/`:
+Measured with `wc -l` on `driver/windows/src/`:
 
 | File            | Lines |
 |-----------------|-------|
@@ -52,7 +52,7 @@ PDB growth is expected: LTCG records additional cross-TU inlining
 decisions, which the linker emits as extra debug metadata. Driver
 payload (`.sys`) is what matters for runtime.
 
-Path: `driver/build/x64/Release/`.
+Path: `driver/windows/build/x64/Release/`.
 
 **The "optimized" column is the baseline for C++ migration comparisons.**
 If the C++ port grows the `.sys` past ~50 KB without a clear reason
@@ -160,7 +160,7 @@ features work:
 Each of these maps to a specific part of the current codebase where RAII or
 a stronger type would have prevented a bug class.
 
-### 1. The `goto fail_cleanup` ladder — `driver/src/portpair.c:219–339`
+### 1. The `goto fail_cleanup` ladder — `driver/windows/src/portpair.c:219–339`
 
 `GcomPortPairCreate` allocates a port pair, two ring buffers, and two
 spinlocks in sequence. The error paths unwind via `goto fail_cleanup` /
@@ -206,7 +206,7 @@ and each resource owns its own lifetime.
 
 **Highest-value, highest-risk refactor in the codebase. Do it last.**
 
-### 2. Lock-release duplication — `driver/src/comport.c:511, 525, 554, 562, 603, 617, 628`
+### 2. Lock-release duplication — `driver/windows/src/comport.c:511, 525, 554, 562, 603, 617, 628`
 
 `GcomComEvtRead` and `GcomComEvtWrite` each have 3+ exit paths, every one
 of which must call `WdfSpinLockRelease(pp->DataLock)` before returning or
@@ -228,7 +228,7 @@ most mechanical value.
 
 **Immediate payoff, zero behavioral risk.** Do this first.
 
-### 3. `WdfRequestComplete` leak trap — `driver/src/control.c:128–176` and similar
+### 3. `WdfRequestComplete` leak trap — `driver/windows/src/control.c:128–176` and similar
 
 Every handler has multiple `WdfRequestComplete(Request, ...)` calls on
 different branches. If any branch returns without completing the request,
@@ -260,7 +260,7 @@ class WdfRequestCompleter {
 The invariant "a request entering this function is completed exactly once"
 becomes compiler-enforced — you cannot leak a request by early return.
 
-### 4. Ref-count `AddRef` / `Release` pairing — `driver/src/control.c:222, 247` and `driver/src/comport.c:53, 97`
+### 4. Ref-count `AddRef` / `Release` pairing — `driver/windows/src/control.c:222, 247` and `driver/windows/src/comport.c:53, 97`
 
 `GcomHandleDestroyPort` takes an extra ref inside the table lock, then
 must `GcomPortPairRelease(portPair)` on every exit path.
@@ -282,7 +282,7 @@ auto pp_ref = port_pair->AddRef();   // returns PortPairRef; Release in dtor
 `PortPairRef` is `std::unique_ptr<PortPair, PortPairReleaser>` or
 equivalent — one place in the codebase where you cannot forget.
 
-### 5. Ring buffer — `driver/src/ringbuf.h`
+### 5. Ring buffer — `driver/windows/src/ringbuf.h`
 
 `GcomRingInit` / `GcomRingFree` is a class waiting to happen. Right now it
 is all `static inline` in a header, and the port pair has to remember to
@@ -318,7 +318,7 @@ before starting the next.
 
 ### Step 0: Rename `.c` → `.cpp`, get it compiling
 
-- Rename `driver/src/*.c` to `*.cpp`, update `driver/ghostcom.vcxproj`.
+- Rename `driver/windows/src/*.c` to `*.cpp`, update `driver/windows/ghostcom.vcxproj`.
 - Add `extern "C"` to all KMDF callback declarations (`EVT_WDF_*` and
   `DRIVER_INITIALIZE`).
 - Add `/EHs-c-`, `/GR-` to the driver project.
@@ -334,7 +334,7 @@ Estimated effort: weekend.
 
 ### Step 1: `WdfSpinLockGuard`
 
-- Add a small header `driver/src/cxx/wdf_spinlock_guard.h`.
+- Add a small header `driver/windows/src/cxx/wdf_spinlock_guard.h`.
 - Convert the lock-acquire/release pairs in:
   - `comport.c`: `GcomComEvtRead`, `GcomComEvtWrite`
   - `portpair.c`: `GcomSignalChanged`, `GcomCheckWaitMask`
@@ -345,7 +345,7 @@ Risk: low. The guard is a mechanical rewrite.
 
 ### Step 2: `WdfRequestCompleter`
 
-- Add `driver/src/cxx/wdf_request_completer.h`.
+- Add `driver/windows/src/cxx/wdf_request_completer.h`.
 - Convert the IOCTL handlers in `control.c` and `comport.c` (serial
   IOCTL dispatch) to use it.
 - Choose the default status deliberately (probably
@@ -368,7 +368,7 @@ Risk: medium. Touching ref-count logic is how you get BSODs.
 ### Step 4: `RingBuffer` class
 
 - Convert `GCOM_RING_BUFFER` struct + `GcomRing*` free functions into a
-  `RingBuffer` class in `driver/src/cxx/ring_buffer.h`.
+  `RingBuffer` class in `driver/windows/src/cxx/ring_buffer.h`.
 - Move the power-of-2 check to `consteval` or a template parameter.
 - Update `PortPair` struct to hold two `RingBuffer` members.
 

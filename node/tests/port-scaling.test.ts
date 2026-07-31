@@ -2,7 +2,7 @@
  * Port-scaling tests — verifies how many virtual COM ports can be
  * created before the driver runs out of resources.
  *
- * The driver currently caps at `GCOM_MAX_PORTS = 64` (driver/src/driver.h)
+ * The driver currently caps at `GCOM_MAX_PORTS = 64` (driver/windows/src/driver.h)
  * and the addon mirrors that with `MAX_PORTS = 64` (addon/src/platform/
  * windows/mod.rs). This file exercises:
  *
@@ -28,7 +28,7 @@
  *   COM1-COM255 via `\DosDevices\COMn` symlinks; beyond that you'd
  *   need non-standard `\Device\...` paths. Any change to scale past
  *   64 should revisit both constants *and* the COM-number allocator
- *   in driver/src/portpair.c. See ATTEMPTS.md once that work is done.
+ *   in driver/windows/src/portpair.c. See ATTEMPTS.md once that work is done.
  *
  * Notes
  * ─────
@@ -58,7 +58,7 @@ try {
 
 const SKIP_MSG = "SKIP: addon not built — run `bun run build:addon` first";
 
-// Must match GCOM_MAX_PORTS in driver/src/driver.h. If you bump the
+// Must match GCOM_MAX_PORTS in driver/windows/src/driver.h. If you bump the
 // driver's cap, bump this too.
 const DRIVER_MAX_PORTS = 64;
 

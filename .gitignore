@@ -17,17 +17,21 @@ node/addon/*.node
 # ── Build output: Rust crate (rust) ───────────────────────
 rust/target/
 
-# ── Build output: kernel driver (driver) ──────────────────
-driver/build/
-driver/x64/
-driver/ARM64/
-driver/*.sys
-driver/*.pdb
-driver/*.cat
-driver/*.cer
-driver/.vs/
-driver/ghostcom/
-driver/src_driver_pp.i
+# -- Build output: kernel driver ---------------------------
+# Depth-independent (driver/**/...) on purpose. These patterns used
+# to be pinned to one directory level; moving the driver into
+# driver/windows/ silently un-ignored the leftovers at the old level,
+# and a `git add -A` then swept ~5MB of .obj/.pdb/.sys into a commit.
+driver/**/build/
+driver/**/x64/
+driver/**/ARM64/
+driver/**/ghostcom/
+driver/**/.vs/
+driver/**/*.sys
+driver/**/*.pdb
+driver/**/*.cat
+driver/**/*.cer
+driver/**/src_driver_pp.i
 
 # ── Publish staging ───────────────────────────────────────────
 # Signed driver binaries and the LICENSE copy are dropped into each

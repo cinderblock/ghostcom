@@ -12,7 +12,7 @@ Since v0.48 we maintain a three-way match between:
    and the returned `portNumber` from `createPort()`).
 2. Our companion device number (`CompanionIndex`, used for
    `\Device\GCOM<N>` and `\GLOBAL??\GCOM<N>`). Forced equal to #1 in
-   `driver/src/portpair.c:202-207`.
+   `driver/windows/src/portpair.c:202-207`.
 3. The msports-managed COM number shown in Device Manager
    (`(COM<N>)` in FriendlyName, allocated from ComDB, persisted as
    `PortName` under the PDO's Device Parameters key). Made equal to
@@ -118,7 +118,7 @@ instead of doing the work itself. Design adjusts accordingly.
 
 ### Data structure changes
 
-`driver/src/driver.h` — `GCOM_PORT_PAIR`:
+`driver/windows/src/driver.h` — `GCOM_PORT_PAIR`:
 
 ```c
 typedef struct _GCOM_PORT_PAIR {
@@ -153,7 +153,7 @@ actually used again (v0.47 stopped using it when we forced
 
 ### IOCTL protocol changes
 
-`driver/src/ioctls.h`:
+`driver/windows/src/ioctls.h`:
 
 ```c
 /* CREATE_PORT — no more CompanionIndex in the response. */

@@ -584,7 +584,7 @@ installs `ghostcom.inf`. Without the Ports-class INF the PDO ends up
 with `CM_PROB_FAILED_INSTALL` and no Class/FriendlyName. Install via:
 
 ```
-pnputil /add-driver C:\GhostCOM-driver\build\x64\Release\ghostcom-port.inf /install
+pnputil /add-driver C:\GhostCOM-driver\windows\build\x64\Release\ghostcom-port.inf /install
 ```
 
 ### Remaining failures (3/23)
@@ -792,7 +792,7 @@ node.exe → NtDeviceIoControlFile
           → nt!IoDeleteDevice(NULL)    ← crash
 ```
 
-**Source**: `driver/src/comport.c:472`:
+**Source**: `driver/windows/src/comport.c:472`:
 ```c
 if (PortPair->ComDevice) {
     WdfObjectDelete(PortPair->ComDevice);   // ← here
@@ -829,7 +829,7 @@ latch that makes `GcomPortPairDestroy` idempotent, plus reference
 counting on the deferred-destroy path so the struct outlives whichever
 caller lost the race.
 
-**Changes** (`driver/src/driver.h`, `driver/src/portpair.c`):
+**Changes** (`driver/windows/src/driver.h`, `driver/windows/src/portpair.c`):
 
 1. New `volatile LONG Destroying` field on `GCOM_PORT_PAIR` (placed at
    the *end* of the struct so no existing field offsets change — other
@@ -1145,7 +1145,7 @@ dropping the leading `src/`.
 
 ### Gotchas hit — read before doing a bulk path rewrite here
 - **A `s@src[/\](driver|node|…)\b@\1@g` sweep corrupts real filenames.**
-  `driver/src/driver.c` became `driver/driver.c`, because with `/g` the
+  `driver/windows/src/driver.c` became `driver/driver.c`, because with `/g` the
   regex matched the *second* `src/driver` too. It also ate the vcxproj's
   `<ClCompile Include="src\driver.c" />` → `driver.c`, which broke the
   build with `C1083: Cannot open source file: 'driver.c'`. Anything
@@ -1180,5 +1180,42 @@ Driver builds + signs; all four bindings build; typecheck clean;
 `stage:driver` populates all four packages with the full five-file
 driver package; the Node and Python bundled-driver resolvers find the
 staged copy; all three CLIs run; `node/tests/e2e.test.ts` 8/8 pass.
+
+---
+
+## 2026-07-31 — `driver/` now partitions by OS
+
+`driver/{ghostcom*.inf,ghostcom.vcxproj,src/}` → `driver/windows/…`.
+Build output is now `driver/windows/build/<Platform>/<Config>/`.
+
+Rationale: a kernel-level component is inherently OS-specific, and this
+leaves an obvious slot if the optional Phase-4 Linux char-device module
+in `plans/linux-macos-implementation.md` ever happens. There is
+deliberately **no** `driver/darwin/` — kexts are dead on modern macOS,
+so macOS support is planned as a userspace PTY backend in the bindings.
+
+**The language bindings deliberately do NOT mirror this scheme.** A
+uniform `<lang>/{windows,linux,darwin}/` was considered and rejected: it
+fights Cargo (crate sources must be under `src/`), Python (the package
+directory must be importable) and Go (a directory is a *package*, not a
+platform variant). Each binding already partitions platform code in its
+own toolchain's idiom — see the table in the root README under "Where
+OS-specific code lives". Note Go says `darwin` where Rust and the Node
+addon say `macos`; that is each toolchain's own term, not drift.
+
+### Gotcha (again)
+The same class of bug as the `src/` hoist: a path-shaped regex sweep
+cannot see **quoted path segments**. `path.join(REPO_ROOT, "driver",
+"build", …)` in `node/ts/driver-path.ts` and the equivalent
+`_REPO_ROOT / "driver" / "build"` in `python/ghostcom/driver_path.py`
+both survived the sweep pointing at a directory that no longer exists.
+They resolve the *source-tree fallback*, so nothing failed until the
+staged bundle was absent — i.e. it would only have broken for someone
+working from a fresh checkout. Verified by moving the staged bundles
+aside and confirming both resolvers land on
+`driver/windows/build/x64/Release`.
+
+**When bulk-rewriting paths in this repo, grep for `"<segment>"` in
+quotes separately from the slash-joined form.**
 
 ---

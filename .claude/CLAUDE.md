@@ -57,8 +57,8 @@ This is a Bun **workspace monorepo**. Root scripts delegate to
 - Rust crate: `bun run build:rust`
 - Typecheck: `bun run typecheck`
 
-Each package under `src/` is independently buildable; `cd node &&
-bun run build` works standalone.
+Each top-level package is independently buildable; `cd node && bun run
+build` works standalone.
 
 ### Signing
 - Test cert name: `NodeNullTest` (or `GhostCOMTestCert` from build script)
@@ -77,8 +77,9 @@ the Go module path is `github.com/cinderblock/ghostcom/go` rather than
 `.../src/go`.
 
 ```
-driver/            KMDF kernel driver (C) — shared, not published alone
-  └── src/             the C sources (driver.c, ioctls.h, …)
+driver/            kernel-level components, partitioned by OS
+  └── windows/         KMDF driver (C) — shared, not published alone
+      └── src/             the C sources (driver.c, ioctls.h, …)
 node/              npm package "ghostcom"
   ├── addon/           Rust napi-rs native addon
   ├── ts/              TypeScript library source
@@ -94,12 +95,31 @@ The three non-Node bindings are deliberately **pure** — no compiled
 extension, no cgo — so each ships as one universal artifact. The driver
 is the only architecture-specific piece.
 
+**Where OS-specific code lives.** `driver/` partitions by OS as
+directories. The bindings do not: each uses its own toolchain's
+mechanism, because a uniform `<lang>/{windows,linux,darwin}/` would
+fight Cargo (crate sources must be under `src/`), Python (the package
+dir must be importable) and Go (a directory is a package, not a
+platform variant).
+
+| Package | OS-specific code | Mechanism |
+|---------|------------------|-----------|
+| `driver/` | `windows/` | directory per OS |
+| `node/addon/` | `src/platform/{windows,linux,macos}/` | `#[cfg(target_os)]` |
+| `rust/` | `src/sys/{windows,unsupported}.rs` | `#[cfg(target_os)]` |
+| `python/` | `_win.py` | `sys.platform` check |
+| `go/` | `device_windows.go`, `device_other.go` | filename build tags |
+
+Note Go spells it `darwin` while Rust and the Node addon spell it
+`macos` — that is each toolchain's own term, not an inconsistency to
+"fix".
+
 Three layers in the Node binding:
-1. **KMDF kernel driver** (`driver/src/`) — creates virtual COM ports
+1. **KMDF kernel driver** (`driver/windows/src/`) — creates virtual COM ports
 2. **Rust native addon** (`node/addon/src/`) — bridges driver to Node.js via N-API
 3. **TypeScript API** (`node/ts/`) — user-facing API
 
-`driver/src/ioctls.h` is the canonical IOCTL protocol definition.
+`driver/windows/src/ioctls.h` is the canonical IOCTL protocol definition.
 `node/addon/src/wire.rs` and `rust/src/wire.rs` are hand-kept
 mirrors of it — change all three together.
 

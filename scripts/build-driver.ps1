@@ -37,7 +37,7 @@ Write-Host "Configuration: $Configuration"
 Write-Host "Platform:      $Platform"
 Write-Host ""
 
-$driverDir = Join-Path $PSScriptRoot "..\driver"
+$driverDir = Join-Path $PSScriptRoot "..\driver\windows"
 $projectFile = Join-Path $driverDir "ghostcom.vcxproj"
 
 # ── ARM64 preflight ───────────────────────────────────────────
@@ -117,8 +117,8 @@ if (-not (Test-Path $projectFile)) {
     Write-Host "Quick setup:" -ForegroundColor Cyan
     Write-Host "1. Open Visual Studio"
     Write-Host "2. Create new project → 'Kernel Mode Driver, Empty (KMDF)'"
-    Write-Host "3. Add existing source files from driver/src/"
-    Write-Host "4. Save the project as driver/ghostcom.vcxproj"
+    Write-Host "3. Add existing source files from driver/windows/src/"
+    Write-Host "4. Save the project as driver/windows/ghostcom.vcxproj"
     Write-Host ""
     Write-Host "Or use the EWDK (Enterprise WDK) standalone build environment."
     exit 1

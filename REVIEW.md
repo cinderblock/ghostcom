@@ -124,13 +124,13 @@ Not blocking; track separately when ready to begin.
 
 # A. Kernel Driver Pitfalls
 
-Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
+Findings from `driver/windows/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ## CRITICAL
 
 ### A-1. Ring buffer: unmasked counters, wrap ambiguity, wrong ARM64 fences
 - [ ] **Refactor `ringbuf.h` to use unmasked monotonic counters, mask only at indexing time.**
-- **Files**: `driver/src/ringbuf.h:143, 158, 179, 194` (stores), `:100` (subtraction).
+- **Files**: `driver/windows/src/ringbuf.h:143, 158, 179, 194` (stores), `:100` (subtraction).
 - **Why**: `WritePos`/`ReadPos` are stored pre-masked into `[0, Size)`, so `full` and `empty` are mathematically indistinguishable; the "leave one byte unused" convention at `ringbuf.h:112` is the only thing keeping it working. Fragile — any change to `GcomRingWriteAvailable` silently breaks the invariant.
 - **Also**: `InterlockedCompareExchange(&Ring->WritePos, 0, 0)` does not provide correct acquire-load semantics on ARM64. The `napi` config targets `aarch64-pc-windows-msvc` (`node/package.json:34`), so this matters.
 - **Fix**: store raw 32-bit counters that increment unbounded; mask only when indexing (`Buffer[wp & Mask]`). Replace CAS-as-load with `ReadAcquire`/`WriteRelease` or explicit `MemoryBarrier()`.
@@ -138,72 +138,72 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ### A-2. Work-item vs. driver-unload race in deferred destroy
 - [ ] **Flush pending work items in `EvtSelfManagedIoCleanup` before FDO teardown.**
-- **Files**: `driver/src/companion.c:99-111` (schedules deferred destroy), `driver/src/portpair.c:710-739` (work item body), `driver/src/driver.c` (`EvtSelfManagedIoCleanup`).
+- **Files**: `driver/windows/src/companion.c:99-111` (schedules deferred destroy), `driver/windows/src/portpair.c:710-739` (work item body), `driver/windows/src/driver.c` (`EvtSelfManagedIoCleanup`).
 - **Why**: deferred destroy work items are parented to `FdoDevice`. On unload, the FDO teardown races with any work item already dequeued onto a worker thread. That work item can end up touching a freed `DevCtx`.
 - **Fix**: `WdfWorkItemFlush`-equivalent before returning from `EvtSelfManagedIoCleanup`, or keep `DevCtx` alive via a refcount until all work items drain.
 
 ### A-3. `PortPair->PnpPdo` declared but never assigned
 - [ ] **Set `PortPair->PnpPdo` in `GcomEvtChildListCreateDevice` and use it for explicit removal.**
-- **Files**: `driver/src/driver.h:91` (field decl, no writer), `driver/src/portpair.c:408-423` (destroy path), `driver/src/driver.c` (child-list callback).
+- **Files**: `driver/windows/src/driver.h:91` (field decl, no writer), `driver/windows/src/portpair.c:408-423` (destroy path), `driver/windows/src/driver.c` (child-list callback).
 - **Why**: destroy calls `WdfChildListUpdateChildDescriptionAsMissing` by description, not by PDO handle. Re-add of the same port during a heal-zombie retry can race with an in-flight unpublish and return `STATUS_OBJECT_NAME_EXISTS` silently (see ATTEMPTS.md 2026-04-18 entry on the same error class).
 
 ## HIGH
 
 ### A-4. `GcomSignalChanged` ChangedMask clear is racy
 - [ ] **Move the `ChangedMask &= ~snapshot.ChangedMask` into the first critical section, right after taking the snapshot.**
-- **File**: `driver/src/portpair.c:513-551`.
+- **File**: `driver/windows/src/portpair.c:513-551`.
 - **Why**: current code snapshots under lock, releases, walks queue, re-acquires, then clears. A concurrent `GcomSignalChanged(bitX)` between release and re-acquire has its bit wiped before any waiter sees it. This is almost certainly the cause of the historical flaky signal-event tests referenced in ATTEMPTS.md (2026-04-19, 2026-04-20).
 - **Also**: the accumulator semantics (clearing bits that were already present before this call) should be reviewed — you may want to track `delivered` vs. `accumulated` separately.
 
 ### A-5. Draining the ring while holding `DataLock` (DISPATCH-level spinlock)
 - [ ] **Refactor `GcomDrainRingToReads` / `GcomDrainWritesToRing` to drop `DataLock` before calling `WdfRequestComplete...`.**
-- **Files**: `driver/src/portpair.c:569-594` (body), callers at `driver/src/comport.c:612` and `driver/src/companion.c:434`.
+- **Files**: `driver/windows/src/portpair.c:569-594` (body), callers at `driver/windows/src/comport.c:612` and `driver/windows/src/companion.c:434`.
 - **Why**: KMDF spinlocks are not recursive. Any completion callback (on us or another driver in the stack) that re-enters this path deadlocks. Also, request completion at DISPATCH_LEVEL is a paged-pool landmine for any completion routine that touches paged resources.
 - **Suggested approach**: snapshot the work to be done under lock, release, do the completions outside the lock, take the lock again if more work is needed.
 
 ### A-6. `WaitSignalChange` has no pending-IRP cap
 - [ ] **Bound the companion's `SignalWaitQueue` depth (suggest 8) and reject extras with `STATUS_DEVICE_BUSY`.**
-- **File**: `driver/src/companion.c:495-511`.
+- **File**: `driver/windows/src/companion.c:495-511`.
 - **Why**: a single handle can queue unlimited overlapped waits, each pinning a FILE_OBJECT reference + ULONG of kernel state. Combined with B-2 (world-writable companion SDDL), an unprivileged squatter on an idle port can allocate kernel memory without limit.
 
 ### A-7. Table lock held across `ZwOpenSymbolicLinkObject`
 - [ ] **Drop `PortTableLock` around the namespace probe in `GcomFindFreePortNumber`, re-acquire to commit the slot.**
-- **File**: `driver/src/portpair.c:33-115`, called from `:194`.
+- **File**: `driver/windows/src/portpair.c:33-115`, called from `:194`.
 - **Why**: `ZwOpenSymbolicLinkObject` can block (PASSIVE_LEVEL synchronous kernel I/O). Holding the table WDFWAITLOCK across it serializes all concurrent port creates behind arbitrary kernel work. Legal (both are PASSIVE_LEVEL) but gratuitously slow.
 
 ## MEDIUM
 
 ### A-8. `IOCTL_SERIAL_SET_*` handlers don't validate user input
 - [ ] **Validate `DataBits ∈ {5..8}`, `StopBits ∈ {0..2}`, `Parity ∈ {0..4}`, sane `BaudRate`, etc.**
-- **Files**: `driver/src/comport.c:687-743, 859-877, 901-921, 947-971`.
+- **Files**: `driver/windows/src/comport.c:687-743, 859-877, 901-921, 947-971`.
 - **Why**: user values are mirrored into `SignalState` and back out through `WaitCommEvent`. Current impact is limited to confusing user-mode clients, but violates driver-input-validation hygiene.
 
 ### A-9. `GcomHandleListPorts` silently truncates
 - [ ] **Return `STATUS_BUFFER_OVERFLOW` with `Information = required_size` when the caller's buffer can't hold all ports.**
-- **File**: `driver/src/control.c:274-301`.
+- **File**: `driver/windows/src/control.c:274-301`.
 - **Why**: caller currently gets `STATUS_SUCCESS` with a partial list and no way to know.
 
 ### A-10. `GcomPortPairCreate` leak paths
 - [ ] **On `GcomComPortCreate` partial-success-then-fail paths, call `GcomComPortDestroy(pp)` in the cleanup before `goto fail_cleanup`.**
-- **Files**: `driver/src/portpair.c:287-314` (cleanup), `driver/src/comport.c:217` (example partial-success site where manual queue create can fail after `ComDevice` is stored).
+- **Files**: `driver/windows/src/portpair.c:287-314` (cleanup), `driver/windows/src/comport.c:217` (example partial-success site where manual queue create can fail after `ComDevice` is stored).
 - **Why**: a partially-created control device, symlink buffer, and SERIALCOMM registry entry leak. Only hits on failure paths, but those are exactly the paths that need robust teardown.
 
 ## LOW
 
 ### A-11. `KdPrintEx(DPFLTR_ERROR_LEVEL)` on the data path
 - [ ] **Demote to `DPFLTR_TRACE_LEVEL` or gate with `#if DBG`.**
-- **Files**: `driver/src/portpair.c:565-567`, `driver/src/comport.c:551-567`, `driver/src/companion.c:430-432`.
+- **Files**: `driver/windows/src/portpair.c:565-567`, `driver/windows/src/comport.c:551-567`, `driver/windows/src/companion.c:430-432`.
 - **Why**: floods the debugger under throughput load; measurable perf cost even with no debugger attached.
-- **Also**: `driver/src/driver.c:13` explicitly marks WPP tracing as a stub — the real fix is to adopt WPP properly.
+- **Also**: `driver/windows/src/driver.c:13` explicitly marks WPP tracing as a stub — the real fix is to adopt WPP properly.
 
 ### A-12. `GcomDiagWriteStatus` runs unconditionally
 - [ ] **Gate by `#if DBG` (or a build-time flag).**
-- **Files**: `driver/src/driver.c:19-41` and every caller.
+- **Files**: `driver/windows/src/driver.c:19-41` and every caller.
 - **Why**: writes every PnP/IOCTL event to `HKLM\SOFTWARE\GhostCOMDiag` — minor info leak, constant registry chatter.
 
 ### A-13. Power transitions are no-ops
 - [ ] **Stub `WdfIoQueueStop` / `WdfIoQueueStart` in `EvtDeviceD0Exit` / `Entry`.** Add `EvtDeviceSurpriseRemoval` and `EvtDeviceQueryRemove` handlers.
-- **File**: `driver/src/driver.c:585-607, 729-734`.
+- **File**: `driver/windows/src/driver.c:585-607, 729-734`.
 - **Why**: pending reads survive suspend/resume with possibly stale state; `pnputil /remove-device` while handles are open doesn't proactively fail them. Low impact for a root-enum pseudo-bus but cheap hygiene.
 
 ---
@@ -214,8 +214,8 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ### B-1. Control device is world-writable
 - [ ] **Split SDDL: `LIST_PORTS` / `GET_VERSION` world-readable; `CREATE_PORT` / `DESTROY_PORT` System+Administrators only.**
-- **File**: `driver/src/control.c:59` (`SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`).
-- **Combined with**: IOCTLs use `FILE_WRITE_ACCESS` (`driver/src/ioctls.h:22-27`).
+- **File**: `driver/windows/src/control.c:59` (`SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`).
+- **Combined with**: IOCTLs use `FILE_WRITE_ACCESS` (`driver/windows/src/ioctls.h:22-27`).
 - **Impact**: any unprivileged user can exhaust the 64-port table, destroy ports created by other users (no ownership check in `GcomHandleDestroyPort` at `control.c:181-248`), or squat COM1–COM9 / COM255.
 - **Fix options**:
   - **Option A (easiest)**: use a stricter SDDL like `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)` — World gets GENERIC_READ only; SYSTEM and Administrators get GENERIC_ALL.
@@ -224,19 +224,19 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ### B-2. Companion device is world-writable
 - [ ] **Apply per-instance SDDL keyed to creator's SID, or deny opens when caller's token SID doesn't match the creator.**
-- **File**: `driver/src/companion.c:141`.
+- **File**: `driver/windows/src/companion.c:141`.
 - **Why**: only gate today is `InterlockedCompareExchange(&pp->CompanionSideOpen, 1, 0)` at `:43` — another user can grab the companion as soon as the legitimate owner closes it, or win a race against the addon's `openPort`.
 
 ## HIGH
 
 ### B-3. No creator identity recorded on port pairs
 - [ ] **Store creator SID (and optionally PID) in `PORT_PAIR` struct at create time, via `SeCaptureSubjectContext` / `PsGetCurrentProcessId`.**
-- **File**: `driver/src/portpair.c` (struct), `control.c` (IOCTL_GCOM_CREATE_PORT handler).
+- **File**: `driver/windows/src/portpair.c` (struct), `control.c` (IOCTL_GCOM_CREATE_PORT handler).
 - **Why**: prerequisite for B-1 / B-2 ownership checks.
 
 ### B-4. `INJECT_RX_ERRORS` accepts arbitrary bitmasks
 - [ ] **Mask `ErrorMask &= SERIAL_ERROR_VALID_MASK (0x1F)` and `FireEventMask &= SERIAL_EV_ALL (0x1FF)`.**
-- **File**: `driver/src/companion.c:594-649`.
+- **File**: `driver/windows/src/companion.c:594-649`.
 - **Why**: currently any ULONG feeds straight into `pp->PendingErrors`, then surfaces through `ClearCommError` in Win32 apps. Harmless to the kernel, but contract violation.
 - **Also**: `SET_DROP_POLICY` — `max_rx_queued` is unbounded `u32`. Consider a reasonable cap.
 
@@ -261,13 +261,13 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ### B-8. No compile-time struct-layout assertion between Rust and C
 - [ ] **Add `const _: () = assert!(mem::size_of::<GcomSignalState>() == <expected>);` in Rust and `C_ASSERT(sizeof(GCOM_SIGNAL_STATE) == <expected>);` in C.**
-- **Files**: `node/addon/src/wire.rs:89-127`, `driver/src/ioctls.h:140-173`.
+- **Files**: `node/addon/src/wire.rs:89-127`, `driver/windows/src/ioctls.h:140-173`.
 - **Why**: C uses `#pragma pack(push, 1)`; Rust uses `#[repr(C)]` with natural alignment. The structs line up today via hand-inserted `_Pad` bytes. A future field addition on either side is silent data corruption.
 - **Even better**: add a one-shot test that `DeviceIoControl`s a known struct and asserts the decoded Rust view matches the C view byte-for-byte.
 
 ### B-9. Companion's `getSignals` returns a semantically overloaded struct
 - [ ] **Document or rename: `DtrState`/`RtsState` mean different things on the two sides.**
-- **File**: `driver/src/companion.c:527-538`.
+- **File**: `driver/windows/src/companion.c:527-538`.
 - **Why**: round-trip correctness is intentional (companion reads back its own assertions), but sharing the `GcomSignalState` struct across sides where fields have side-dependent meaning invites confusion.
 
 ---
@@ -303,11 +303,11 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
 
 ### C-6. ReadIntervalTimeout item marked fixed but left as `[ ]`
 - [ ] **Flip `ISSUES.md:21-33` to `[x]`.**
-- **Evidence**: code at `driver/src/comport.c:546` has the fix; driver version is already well past v0.49.1.4.
+- **Evidence**: code at `driver/windows/src/comport.c:546` has the fix; driver version is already well past v0.49.1.4.
 
 ### C-7. Port-pair-leak-on-abnormal-exit marked fixed in code but left as `[ ]`
 - [ ] **Flip `ISSUES.md:81-110` to `[x]`.**
-- **Evidence**: `GcomCompEvtFileClose` auto-destroys via deferred work item (`driver/src/companion.c:64-120`, `portpair.c:700+`). Refcount-driven destroy is in `portpair.c:805`. The "Real fix (kernel)" section of the issue is done.
+- **Evidence**: `GcomCompEvtFileClose` auto-destroys via deferred work item (`driver/windows/src/companion.c:64-120`, `portpair.c:700+`). Refcount-driven destroy is in `portpair.c:805`. The "Real fix (kernel)" section of the issue is done.
 
 ### C-8. `createPort` no-child-PDO item obsolete
 - [ ] **Flip `ISSUES.md:122-151` to `[x]`**, cross-reference the v0.47 breakthrough in ATTEMPTS.md.
@@ -326,7 +326,7 @@ Findings from `driver/src/*.c` and `*.h`. Severity preserved from the audit.
   - `.claude/CLAUDE.md:55` (mentions both).
 
 ### C-11. `\\.\GhostCOMControl` naming typo
-- [ ] **Replace with `\\.\GCOMControl`** (actual driver symlink at `driver/src/control.c:18`) across:
+- [ ] **Replace with `\\.\GCOMControl`** (actual driver symlink at `driver/windows/src/control.c:18`) across:
   - `ATTEMPTS.md` (multiple spots including `:41, :422, :810`)
   - `scripts/run-tests.ts`
   - `node/tests/cleanup.js`
@@ -368,7 +368,7 @@ rather than "TODO".
 Exceptionally clean — almost nothing here.
 
 - [ ] `TODO.md:1-3` — single "Add true synchronous bi-directional test" item. Same as C-12.
-- [ ] `driver/src/driver.c:13` — explicit `WPP Tracing stub — replace with real WPP for production` comment. Low priority; tied to A-11.
+- [ ] `driver/windows/src/driver.c:13` — explicit `WPP Tracing stub — replace with real WPP for production` comment. Low priority; tied to A-11.
 
 No other `TODO` / `FIXME` / `XXX` / `HACK` / `unimplemented!()` / `panic!("TODO")` markers in the entire codebase (driver, addon, src, tests, scripts).
 
@@ -482,7 +482,7 @@ cleanly.
 
 1. Edit only the sections for items you're actually touching.
 2. If a checkbox you planned is already done (code has the fix), flip
-   `[ ]` → `[x]` and append a short note like `(verified: already in driver/src/foo.c:123)` — **don't delete the entry**.
+   `[ ]` → `[x]` and append a short note like `(verified: already in driver/windows/src/foo.c:123)` — **don't delete the entry**.
 3. If a finding turns out to be wrong or obsolete, flip to `[x]` and note
    `(NOT A BUG: <reason>)`.
 4. New findings discovered mid-work → add new checkboxes in the

@@ -309,7 +309,7 @@ All branches/tags are **local only** — not pushed.
 
 ## GhostCOM implementation (2026-07-30, v0.49.2.0)
 
-`driver/src/control.c` — `GcomHandleDestroyPort` completes with
+`driver/windows/src/control.c` — `GcomHandleDestroyPort` completes with
 `STATUS_SUCCESS` instead of `STATUS_NOT_FOUND` when the companion index isn't in
 the port table. Full rationale in the new ATTEMPTS.md entry.
 

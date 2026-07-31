@@ -69,10 +69,11 @@ def find_bundled_driver(arch: Optional[str] = None) -> Optional[BundledDriver]:
     candidates = [
         # Published layout: <package>/driver/<arch>/
         (_PACKAGE_ROOT / "driver" / arch, False),
-        # Checkout layout: <repo>/driver/build/<Platform>/Release/
+        # Checkout layout: <repo>/driver/windows/build/<Platform>/Release/
         (
             _REPO_ROOT
             / "driver"
+            / "windows"
             / "build"
             / _MSBUILD_PLATFORM[arch]
             / "Release",

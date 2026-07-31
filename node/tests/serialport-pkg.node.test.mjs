@@ -9,7 +9,7 @@
  *
  * All four tests below are expected to pass once the driver has been
  * rebuilt with the `ReadIntervalTimeout == MAXDWORD` fix in
- * `driver/src/comport.c` (see ISSUES.md). Until that rebuild lands,
+ * `driver/windows/src/comport.c` (see ISSUES.md). Until that rebuild lands,
  * "companion → COM" will still fail — but with a different root cause
  * than the Bun case: serialport's drain-ReadFile stays pended instead
  * of returning 0 bytes immediately.

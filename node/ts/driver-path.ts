@@ -83,11 +83,12 @@ export function findBundledDriver(
   const candidates: ReadonlyArray<{ dir: string; fromSourceTree: boolean }> = [
     // Published layout: <package>/driver/<arch>/
     { dir: path.join(PACKAGE_ROOT, "driver", arch), fromSourceTree: false },
-    // Checkout layout: <repo>/driver/build/<Platform>/Release/
+    // Checkout layout: <repo>/driver/windows/build/<Platform>/Release/
     {
       dir: path.join(
         REPO_ROOT,
         "driver",
+        "windows",
         "build",
         MSBUILD_PLATFORM[arch],
         "Release",
@@ -129,7 +130,7 @@ export function requireBundledDriver(
   throw new Error(
     `No GhostCOM driver found for ${arch}. Looked for a bundled copy ` +
       `in ${path.join(PACKAGE_ROOT, "driver", arch)} and for build ` +
-      `output in ${path.join(REPO_ROOT, "driver", "build", MSBUILD_PLATFORM[arch], "Release")}. ` +
+      `output in ${path.join(REPO_ROOT, "driver", "windows", "build", MSBUILD_PLATFORM[arch], "Release")}. ` +
       `From a checkout, run \`bun run build:driver\` at the repo root.`,
   );
 }

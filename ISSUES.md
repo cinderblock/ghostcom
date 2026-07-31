@@ -26,7 +26,7 @@
   immediately. This leaves the library's worker thread stuck in
   `WaitForSingleObject(INFINITE)` until more data arrives.
   
-  **Fix** (already applied to `driver/src/comport.c`): in `GcomComEvtRead`, when
+  **Fix** (already applied to `driver/windows/src/comport.c`): in `GcomComEvtRead`, when
   `ReadIntervalTimeout == MAXDWORD` and both total-timeout fields are 0, complete
   the request immediately with 0 bytes.
   
@@ -71,7 +71,7 @@
   namespace even though the underlying device is gone. Subsequent `createPort(N)`
   calls fail with `STATUS_OBJECT_NAME_COLLISION`.
 
-  **Fixed** in `driver/src/portpair.c`: `GcomPortPairCreate()` now checks whether
+  **Fixed** in `driver/windows/src/portpair.c`: `GcomPortPairCreate()` now checks whether
   `\DosDevices\COM<N>` exists (via `ZwOpenSymbolicLinkObject`) before proceeding
   with a specific port number request. Returns `STATUS_OBJECT_NAME_COLLISION` early
   if the stale symlink is found, with a clear error path for the caller.
@@ -84,7 +84,7 @@
   `TaskStop`, or a crash before the shutdown handlers run — the kernel driver keeps
   the port pair registered forever. The companion handle closes when the OS tears
   down the dead process, which flips `CompanionSideOpen → false` via
-  `GcomCompEvtFileClose` (`driver/src/companion.c:64-87`), but the close path
+  `GcomCompEvtFileClose` (`driver/windows/src/companion.c:64-87`), but the close path
   **does not destroy the port pair** — it only updates the flag. Port destruction
   happens exclusively via `IOCTL_GCOM_DESTROY_PORT` in `control.c` →
   `GcomHandleDestroyPort`. Result: stale entry in the port table, stale
@@ -105,9 +105,9 @@
   automatically — either directly from the close callback or via a work item
   queued by it. The explicit `IOCTL_GCOM_DESTROY_PORT` path becomes redundant for
   crash recovery (but remains useful as an active-tenant "kick this port right
-  now" request). See `driver/src/companion.c:64-87`, `driver/src/comport.c:69-98`,
-  `driver/src/portpair.c:338-445` (existing `GcomPortPairDestroy`), and
-  `driver/src/portpair.c:652-673` (refcount).
+  now" request). See `driver/windows/src/companion.c:64-87`, `driver/windows/src/comport.c:69-98`,
+  `driver/windows/src/portpair.c:338-445` (existing `GcomPortPairDestroy`), and
+  `driver/windows/src/portpair.c:652-673` (refcount).
 
 - [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
   doesn't work. Must use `devcon remove` instead. Should document this clearly and

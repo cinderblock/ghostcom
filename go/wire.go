@@ -7,7 +7,7 @@ import (
 
 // Wire protocol structures.
 //
-// Hand-kept mirror of driver/src/ioctls.h, which is canonical. The
+// Hand-kept mirror of driver/windows/src/ioctls.h, which is canonical. The
 // other copies live at node/addon/src/wire.rs, rust/src/wire.rs
 // and python/ghostcom/_wire.py; a change to any must be applied to
 // all of them.
@@ -24,7 +24,7 @@ const (
 )
 
 // MaxPorts is the driver's hard cap on simultaneous ports
-// (GCOM_MAX_PORTS in driver/src/driver.h). Used to size the
+// (GCOM_MAX_PORTS in driver/windows/src/driver.h). Used to size the
 // list buffer: the driver truncates rather than reporting how much
 // room it needs.
 const MaxPorts = 64

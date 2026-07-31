@@ -17,7 +17,7 @@
 //!
 //! ## Relationship to the driver
 //!
-//! `driver/src/ioctls.h` in the monorepo is the canonical protocol
+//! `driver/windows/src/ioctls.h` in the monorepo is the canonical protocol
 //! definition. The types here mirror it by hand; any change to one must
 //! be mirrored in the other, and an incompatible change must bump
 //! [`wire::GCOM_PROTOCOL_VERSION_MAJOR`].

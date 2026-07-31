@@ -151,7 +151,7 @@ root.
 
 ## Protocol
 
-`driver/src/ioctls.h` in the monorepo is the canonical definition of
+`driver/windows/src/ioctls.h` in the monorepo is the canonical definition of
 the protocol. The types in this crate mirror it by hand, as does
 `node/addon/src/wire.rs`. Any change must be applied to all three,
 and an incompatible change must bump `wire::GCOM_PROTOCOL_VERSION_MAJOR`.

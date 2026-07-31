@@ -42,7 +42,7 @@ repo, so there is nowhere for a second binding to live.
 4. The driver is **not** published as its own package. Each binding
    bundles signed driver binaries into its own gitignored `driver/`
    directory, staged at publish time.
-5. `driver/src/ioctls.h` stays the canonical IOCTL definition.
+5. `driver/windows/src/ioctls.h` stays the canonical IOCTL definition.
 
 ## Deviations from the plan as written (and why)
 
@@ -69,7 +69,7 @@ broken something. Recorded so a future session doesn't "fix" them back.
   Rust crate needs are in `addon/src/platform/windows/ioctls.rs`.
 - **`.github/workflows/ci.yml` is not mentioned by the plan** but pins
   `addon/target`, `addon/Cargo.lock`, `addon/ghostcom.node`, `dist/`,
-  and `driver/build/x64/Release/*`. All updated.
+  and `driver/windows/build/x64/Release/*`. All updated.
 - **`src/port.ts`'s require is at line 416**, not 261 as the plan states.
 
 ## Plan / steps
@@ -147,7 +147,7 @@ All eight checks from the plan, run against a real driver install:
 | 4 | Require path resolves | Pass — loaded `dist/index.js`, `isDriverInstalled()` → `true`, `driverVersion()` → `0.1.0` |
 | 5 | Examples run | Pass — `echo.ts 47` created COM47; no zombie left behind |
 | 6 | Root orchestration | Pass — `build:node`, `build:rust`, `stage:driver`, `typecheck`, `clean` all exercised |
-| 7 | `npm pack` contents | Pass — exactly `dist/`, `addon/ghostcom.node`, `addon/index.d.ts`, `driver/x64/*`, README, manifest (37 files, 226 kB) |
+| 7 | `npm pack` contents | Pass — exactly `dist/`, `addon/ghostcom.node`, `addon/index.d.ts`, `driver/windows/x64/*`, README, manifest (37 files, 226 kB) |
 | 8 | `git log --follow` | Pass — traverses the rename for driver, ts, tests, and addon files |
 
 Also verified: `findBundledDriver()` correctly locates the source-tree

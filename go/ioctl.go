@@ -2,7 +2,7 @@ package ghostcom
 
 // IOCTL codes.
 //
-// Mirrors driver/src/ioctls.h, which is the canonical definition.
+// Mirrors driver/windows/src/ioctls.h, which is the canonical definition.
 // The values come from the Win32 CTL_CODE macro; they are plain
 // arithmetic, so this file compiles on any platform even though the
 // driver is Windows-only.

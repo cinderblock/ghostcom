@@ -10,7 +10,7 @@
 //! This module is currently a hand-kept copy of
 //! `node/addon/src/platform/windows/ioctls.rs`. The two converge
 //! when the napi addon starts depending on this crate; until then, a
-//! change to either must be made to both. `driver/src/ioctls.h`
+//! change to either must be made to both. `driver/windows/src/ioctls.h`
 //! is the canonical definition that both mirror.
 //!
 //! The constants are plain arithmetic over `u32`, so this module

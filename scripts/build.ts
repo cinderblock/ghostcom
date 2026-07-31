@@ -24,7 +24,7 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 
-const DRIVER_DIR = path.join(ROOT, "driver");
+const DRIVER_DIR = path.join(ROOT, "driver", "windows");
 const NODE_DIR = path.join(ROOT, "node");
 const RUST_DIR = path.join(ROOT, "rust");
 const PYTHON_DIR = path.join(ROOT, "python");

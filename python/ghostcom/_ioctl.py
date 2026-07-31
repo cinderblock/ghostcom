@@ -1,6 +1,6 @@
 """IOCTL codes.
 
-Mirrors ``driver/src/ioctls.h``. The values are produced by the
+Mirrors ``driver/windows/src/ioctls.h``. The values are produced by the
 Win32 ``CTL_CODE`` macro; they are plain arithmetic, so this module
 imports fine on any platform even though the driver is Windows-only.
 """

@@ -26,6 +26,32 @@ Nothing has been published to any registry yet; "Shipped" above means
 
 Planned but **not started** — no code exists for these: `src/csharp/`.
 
+### Where OS-specific code lives
+
+`driver/` partitions by operating system as directories, because a
+kernel-level component is inherently OS-specific. The bindings do
+**not** mirror that scheme — each uses its own toolchain's mechanism:
+
+| Package | OS-specific code | Mechanism |
+|---------|------------------|-----------|
+| [`driver/`](driver/) | `windows/` | directory per OS |
+| [`node/addon/`](node/addon/) | `src/platform/{windows,linux,macos}/` | `#[cfg(target_os)]` |
+| [`rust/`](rust/) | `src/sys/{windows,unsupported}.rs` | `#[cfg(target_os)]` |
+| [`python/`](python/) | `_win.py` | `sys.platform` check |
+| [`go/`](go/) | `device_windows.go`, `device_other.go` | filename build tags |
+
+A uniform `<lang>/{windows,linux,darwin}/` was considered and rejected:
+it fights Cargo (crate sources must live under `src/`), Python (the
+package directory has to be importable) and Go (a directory is a
+*package*, not a platform variant). Note also that Go spells it
+`darwin` while Rust and the Node addon spell it `macos` — each is its
+toolchain's own term, not an inconsistency to reconcile.
+
+There is deliberately no `driver/darwin/`: kexts are effectively dead on
+modern macOS, so macOS support is planned as a userspace PTY backend
+inside the bindings. A `driver/linux/` may appear eventually — see
+[`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md).
+
 ### Why the bindings have no compiled artifacts
 
 The Python and Go bindings are deliberately *pure* — ctypes over Win32
@@ -88,7 +114,7 @@ for the design of the Linux and macOS backends.
 
 ### Protocol
 
-[`driver/src/ioctls.h`](driver/src/ioctls.h) is the **canonical**
+[`driver/windows/src/ioctls.h`](driver/windows/src/ioctls.h) is the **canonical**
 definition of the IOCTL protocol. Every binding mirrors it — the Rust
 copies live in `node/addon/src/wire.rs` and `rust/src/wire.rs`.
 Any change must be applied to all of them, and an incompatible change

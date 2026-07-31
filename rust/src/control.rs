@@ -28,7 +28,7 @@ use crate::wire::{
 };
 
 /// The driver's hard cap on simultaneous ports (`GCOM_MAX_PORTS` in
-/// `driver/src/driver.h`). Used to size the list buffer — the
+/// `driver/windows/src/driver.h`). Used to size the list buffer — the
 /// driver truncates rather than telling us how much room it needs.
 pub const MAX_PORTS: usize = 64;
 

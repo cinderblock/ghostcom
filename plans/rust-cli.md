@@ -22,7 +22,7 @@ depend on this crate instead of duplicating `wire.rs`.
   against the driver and should be followed rather than reinvented.
 - Driver is installed on this dev machine, so every stage can be
   verified for real rather than only compiled.
-- `driver/src/ioctls.h` remains canonical for the protocol.
+- `driver/windows/src/ioctls.h` remains canonical for the protocol.
 
 ## Decisions already made (don't re-ask)
 
