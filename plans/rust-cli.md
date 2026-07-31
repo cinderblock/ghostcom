@@ -6,7 +6,7 @@ A small standalone binary for trying GhostCOM out by hand — create a
 port, watch what an external app does to it, pump bytes through it —
 without writing any code or booting Node.
 
-Building it necessarily lifts `src/rust` out of skeleton status: the
+Building it necessarily lifts `rust` out of skeleton status: the
 crate currently has zero I/O, so the CLI's foundation *is* the crate's
 real implementation (control device, companion device, signals). That
 is deliberate — it is also the work that later lets the napi addon
@@ -14,15 +14,15 @@ depend on this crate instead of duplicating `wire.rs`.
 
 ## Environment / context
 
-- Crate: `src/rust`, package name `ghostcom`, currently protocol types
+- Crate: `rust`, package name `ghostcom`, currently protocol types
   only (`wire.rs`, `ioctl.rs`, `error.rs`), zero dependencies.
 - Reference implementation to mirror: the napi addon's Windows backend
-  at `src/node/addon/src/platform/windows/` (~800 lines across
+  at `node/addon/src/platform/windows/` (~800 lines across
   `mod.rs`, `overlapped.rs`, `handle.rs`, `error.rs`). It is proven
   against the driver and should be followed rather than reinvented.
 - Driver is installed on this dev machine, so every stage can be
   verified for real rather than only compiled.
-- `src/driver/src/ioctls.h` remains canonical for the protocol.
+- `driver/src/ioctls.h` remains canonical for the protocol.
 
 ## Decisions already made (don't re-ask)
 
@@ -39,7 +39,7 @@ depend on this crate instead of duplicating `wire.rs`.
    exits with a clear "Windows-only today, Unix backends planned"
    message. Matches the `PortBackend` roadmap in
    `plans/linux-macos-implementation.md`.
-5. **Placement**: inside `src/rust` as an optional `cli` feature with a
+5. **Placement**: inside `rust` as an optional `cli` feature with a
    `[[bin]]` gated by `required-features = ["cli"]`. Rationale: one
    crate to publish, `cargo install ghostcom --features cli` works, and
    library consumers do not inherit `clap` in their dependency tree.
@@ -55,7 +55,7 @@ depend on this crate instead of duplicating `wire.rs`.
 ### Crate layout
 
 ```
-src/rust/src/
+rust/src/
   lib.rs          re-exports; feature-gated module wiring
   error.rs        Error/Result  (extended with Unsupported, DeviceError)
   wire.rs         protocol payloads      (unchanged, mirrored from addon)

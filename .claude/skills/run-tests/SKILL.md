@@ -92,7 +92,7 @@ What this does under the hood (see `scripts/run-tests.ts`):
    developer's own virtual ports (or zombies from a prior crashed
    run they want to inspect) aren't touched.
 5. For each file in `TESTS`:
-   - Runs `src/node/tests/cleanup.js` (destroys zombies this run created,
+   - Runs `node/tests/cleanup.js` (destroys zombies this run created,
      spares live ports AND pre-existing foreign ports).
    - Snapshots the current port list.
    - Updates breadcrumb with `currentFile`.
@@ -103,7 +103,7 @@ What this does under the hood (see `scripts/run-tests.ts`):
      have open elsewhere).
    - Diffs the post-file port list against the snapshot → records
      leaks to `allure-results/.hygiene-leaks.json`.
-6. Runs `src/node/tests/suite-hygiene.test.ts` as the final check — it asserts
+6. Runs `node/tests/suite-hygiene.test.ts` as the final check — it asserts
    the leak file is empty.
 7. Deletes the breadcrumb.
 8. Regenerates the Allure report (served at `http://localhost:4040`).
@@ -136,7 +136,7 @@ What to do:
 4. The auto-appended ATTEMPTS.md stub has placeholder sections for
    "Analysis", "Root cause", "Fix" — fill them in as you go.
 5. If the crash is reliable, consider reducing test scope:
-   `bun test src/node/tests/<file>.test.ts -t "<pattern>"` to isolate the
+   `bun test node/tests/<file>.test.ts -t "<pattern>"` to isolate the
    specific `it(...)` that crashes.
 
 ### Scenario B — Run hangs, no progress
@@ -198,7 +198,7 @@ apply directly to test-suite operations:
 | `scripts/check-zombies.ts` | Reports/destroys leaked ports from previous runs. |
 | `scripts/enable-kernel-debug.ps1` | One-time setup: Driver Verifier + complete memory dumps. |
 | `allure-results/.current-run.json` | Breadcrumb — which test file is running right now. Deleted on clean suite exit. |
-| `allure-results/.hygiene-leaks.json` | Per-file port-leak report, read by `src/node/tests/suite-hygiene.test.ts`. |
+| `allure-results/.hygiene-leaks.json` | Per-file port-leak report, read by `node/tests/suite-hygiene.test.ts`. |
 | `C:\Windows\Minidump\*.dmp` | BSOD dumps. Open with `windbg -z <path>`. |
 
 ## When to update this skill

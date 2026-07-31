@@ -15,11 +15,11 @@ binding is a self-contained, independently publishable package.
 
 | Package | Registry | Status | Description |
 |---------|----------|--------|-------------|
-| [`src/driver`](src/driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
-| [`src/node`](src/node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
-| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops, byte passthrough and signal watching work; error injection and drop policy do not. |
-| [`src/python`](src/python/) | PyPI — `ghostcom` | Partial | Pure-ctypes binding + CLI. No compiled extension, so one universal wheel. |
-| [`src/go`](src/go/) | Go modules | Partial | Pure-Go binding + CLI. No cgo and no module dependencies. |
+| [`driver`](driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
+| [`node`](node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
+| [`rust`](rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops, byte passthrough and signal watching work; error injection and drop policy do not. |
+| [`python`](python/) | PyPI — `ghostcom` | Partial | Pure-ctypes binding + CLI. No compiled extension, so one universal wheel. |
+| [`go`](go/) | Go modules | Partial | Pure-Go binding + CLI. No cgo and no module dependencies. |
 
 Nothing has been published to any registry yet; "Shipped" above means
 "works from a source checkout". Publishing is blocked on driver signing.
@@ -56,7 +56,7 @@ Supporting directories:
                │ Duplex stream            │ Signal events
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  Language binding  (src/node, src/rust, …)                  │
+│  Language binding  (node, rust, …)                  │
 │  Overlapped I/O threads + runtime-native callbacks          │
 │                                                             │
 │  ┌───────────────────────────────────────────────────────┐  │
@@ -69,7 +69,7 @@ Supporting directories:
                │ ReadFile/WriteFile       │ DeviceIoControl
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  KMDF Kernel Driver  (src/driver)                           │
+│  KMDF Kernel Driver  (driver)                           │
 │  \\.\GCOM<N>           ←──ring buffers──→  \\.\COM<N>       │
 │  (companion device)     (signal state)     (serial port)    │
 └──────────────────────────────────────────┬──────────────────┘
@@ -80,7 +80,7 @@ Supporting directories:
 ```
 
 The Node addon is organised around a `PortBackend` trait (in
-[`src/node/addon/src/platform/mod.rs`](src/node/addon/src/platform/mod.rs))
+[`node/addon/src/platform/mod.rs`](node/addon/src/platform/mod.rs))
 so that the Windows KMDF path is just one implementation of a
 platform-neutral contract. See
 [`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md)
@@ -88,9 +88,9 @@ for the design of the Linux and macOS backends.
 
 ### Protocol
 
-[`src/driver/src/ioctls.h`](src/driver/src/ioctls.h) is the **canonical**
+[`driver/src/ioctls.h`](driver/src/ioctls.h) is the **canonical**
 definition of the IOCTL protocol. Every binding mirrors it — the Rust
-copies live in `src/node/addon/src/wire.rs` and `src/rust/src/wire.rs`.
+copies live in `node/addon/src/wire.rs` and `rust/src/wire.rs`.
 Any change must be applied to all of them, and an incompatible change
 must bump `GCOM_PROTOCOL_VERSION_MAJOR`.
 
@@ -138,10 +138,10 @@ run `bun run scripts/build.ts help` for the full list.
 | `bun run build:python` | Import-check the Python binding (runs its size assertions) |
 | `bun run build:go` | Build and vet the Go binding |
 | `bun run stage:driver` | Copy driver binaries into each package's `driver/` (does not sign) |
-| `bun run pack:node` | Stage driver, build, and `npm pack` `src/node` |
-| `bun run pack:rust` | Stage driver and `cargo package` `src/rust` |
+| `bun run pack:node` | Stage driver, build, and `npm pack` `node` |
+| `bun run pack:rust` | Stage driver and `cargo package` `rust` |
 | `bun run pack:python` | Stage driver and build a wheel + sdist |
-| `bun run pack:go` | Cross-build `src/go` for every claimed target |
+| `bun run pack:go` | Cross-build `go` for every claimed target |
 | `bun run install:driver` | Install the built driver on this machine |
 | `bun run uninstall:driver` | Remove the driver from this machine |
 | `bun run test` | Run the full suite via `scripts/run-tests.ts` |
@@ -170,7 +170,7 @@ You don't have to build anything to try it:
 > without `bcdedit /set testsigning on`. The addon `.node` files need no
 > signing and work as-is. See [Signing](#signing).
 
-Each package is also buildable on its own — `cd src/node && bun run
+Each package is also buildable on its own — `cd node && bun run
 build` is exactly what a single-binding release pipeline would call.
 
 ### Trying it from the command line
@@ -179,7 +179,7 @@ The Rust crate ships a small standalone binary, handy for poking at a
 port without writing any code:
 
 ```bash
-cd src/rust && cargo build --release --features cli
+cd rust && cargo build --release --features cli
 
 ghostcom status                  # is the driver loaded?
 ghostcom list                    # active virtual ports
@@ -191,7 +191,7 @@ ghostcom --number 53 --format json   # data + signals as one JSON stream
 stdout carries port bytes only (status and, in raw mode, signals go to
 stderr), so `ghostcom --number 53 > capture.bin` records exactly what
 the external application sent. See
-[`src/rust/README.md`](src/rust/README.md).
+[`rust/README.md`](rust/README.md).
 
 ## Driver distribution
 

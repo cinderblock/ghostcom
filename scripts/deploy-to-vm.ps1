@@ -45,18 +45,18 @@ if ($Snapshot) {
 
 # ── Build and sign the driver ─────────────────────────────────
 Write-Host "Building driver..."
-$driverDir = Join-Path $projectRoot "src\driver\x64\Release"
+$driverDir = Join-Path $projectRoot "driver\x64\Release"
 $signtool = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe"
 $inf2cat = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x86\Inf2Cat.exe"
 
 # Build
-Push-Location (Join-Path $projectRoot "src\driver")
+Push-Location (Join-Path $projectRoot "driver")
 & "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe" ghostcom.vcxproj /p:Configuration=Release /p:Platform=x64 /v:minimal /t:Build
 Pop-Location
 
 # Prep files
 Copy-Item "$driverDir\ghostcom.dll" "$driverDir\ghostcom.sys" -Force
-Copy-Item (Join-Path $projectRoot "src\driver\ghostcom.inf") $driverDir -Force
+Copy-Item (Join-Path $projectRoot "driver\ghostcom.inf") $driverDir -Force
 Remove-Item "$driverDir\ghostcom.cat" -Force -ErrorAction SilentlyContinue
 
 # Sign

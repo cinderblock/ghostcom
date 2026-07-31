@@ -120,8 +120,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            src/node/addon/target
-          key: ${{ runner.os }}-cargo-${{ matrix.arch }}-${{ hashFiles('src/node/addon/Cargo.lock') }}
+            node/addon/target
+          key: ${{ runner.os }}-cargo-${{ matrix.arch }}-${{ hashFiles('node/addon/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.arch }}-
 
@@ -130,23 +130,23 @@ jobs:
 
       # napi emits ghostcom.<platform>-<arch>-msvc.node. The x64 build
       # additionally gets copied to the plain ghostcom.node that
-      # ts/control.ts and ts/port.ts require() — see src/node/package.json.
+      # ts/control.ts and ts/port.ts require() — see node/package.json.
       - name: Build addon (release, ${{ matrix.target }})
-        working-directory: src/node
+        working-directory: node
         run: bunx napi build --manifest-path addon/Cargo.toml --release --target ${{ matrix.target }} -o addon
 
       # TypeScript is architecture-independent, so only compile it once.
       - name: Build TypeScript
         if: matrix.arch == 'x64'
-        working-directory: src/node
+        working-directory: node
         run: bunx tsc -p tsconfig.json
 
       - name: Verify the expected binary exists
         shell: pwsh
         run: |
-          $f = "src/node/addon/${{ matrix.node_file }}"
+          $f = "node/addon/${{ matrix.node_file }}"
           if (-not (Test-Path $f)) {
-              Get-ChildItem src/node/addon -Filter *.node | ForEach-Object { Write-Host "found: $($_.Name)" }
+              Get-ChildItem node/addon -Filter *.node | ForEach-Object { Write-Host "found: $($_.Name)" }
               throw "Expected $f was not produced"
           }
           Write-Host "$f -> $((Get-Item $f).Length) bytes"
@@ -158,9 +158,9 @@ jobs:
           # name. Artifacts are already scoped to a single workflow run.
           name: ghostcom-addon-${{ matrix.arch }}
           path: |
-            src/node/addon/${{ matrix.node_file }}
-            src/node/addon/index.d.ts
-            src/node/dist/
+            node/addon/${{ matrix.node_file }}
+            node/addon/index.d.ts
+            node/dist/
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
 
@@ -193,32 +193,32 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            src/rust/target
-          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('src/rust/Cargo.lock') }}
+            rust/target
+          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-rust-
 
       # --features cli builds the `ghostcom` binary as well as the lib.
       - name: Build lib + CLI (release, x64)
         run: cargo build --release --features cli --target x86_64-pc-windows-msvc
-        working-directory: src/rust
+        working-directory: rust
 
       # Only the lib is cross-checked for ARM64: `cargo check` needs no
       # linker, so this stays cheap and doesn't require the MSVC ARM64
       # toolset that the driver and addon jobs install.
       - name: Check (arm64)
         run: cargo check --release --features cli --target aarch64-pc-windows-msvc
-        working-directory: src/rust
+        working-directory: rust
 
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
-        working-directory: src/rust
+        working-directory: rust
 
       - name: Upload CLI artifact
         uses: actions/upload-artifact@v4
         with:
           name: ghostcom-cli-x64
-          path: src/rust/target/x86_64-pc-windows-msvc/release/ghostcom.exe
+          path: rust/target/x86_64-pc-windows-msvc/release/ghostcom.exe
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
 
@@ -245,11 +245,11 @@ jobs:
 
       - name: Build lib + CLI
         run: cargo build --release --features cli
-        working-directory: src/rust
+        working-directory: rust
 
       # The binary must actually run and report the situation rather
       # than crash. Exit code 3 is "unsupported platform" — see
-      # src/rust/src/bin/ghostcom.rs.
+      # rust/src/bin/ghostcom.rs.
       - name: CLI reports unsupported platform cleanly
         shell: bash
         run: |
@@ -263,14 +263,14 @@ jobs:
           fi
           echo "$out" | grep -q "unsupported" || {
             echo "::error::status output did not name the unsupported backend"; exit 1; }
-        working-directory: src/rust
+        working-directory: rust
 
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
-        working-directory: src/rust
+        working-directory: rust
 
   # ── Kernel driver, one job per architecture. Builds against
-  #    WDK 10.0.26100 + KMDF 1.33 to match src/driver/ghostcom.vcxproj.
+  #    WDK 10.0.26100 + KMDF 1.33 to match driver/ghostcom.vcxproj.
   #    We self-sign with a throwaway cert that lives only for this job —
   #    this proves the .sys is well-formed and signable, but the
   #    resulting binary is NOT usable on anything except a test-signing
@@ -375,11 +375,11 @@ jobs:
         with:
           name: ghostcom-driver-${{ matrix.platform }}
           path: |
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom.sys
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom.inf
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom.cat
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom.pdb
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom-port.inf
-            src/driver/build/${{ matrix.platform }}/Release/ghostcom-port.cat
+            driver/build/${{ matrix.platform }}/Release/ghostcom.sys
+            driver/build/${{ matrix.platform }}/Release/ghostcom.inf
+            driver/build/${{ matrix.platform }}/Release/ghostcom.cat
+            driver/build/${{ matrix.platform }}/Release/ghostcom.pdb
+            driver/build/${{ matrix.platform }}/Release/ghostcom-port.inf
+            driver/build/${{ matrix.platform }}/Release/ghostcom-port.cat
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}

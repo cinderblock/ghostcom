@@ -16,7 +16,7 @@
 #>
 
 param(
-    [string]$InfPath = (Join-Path $PSScriptRoot "..\src\driver\build\x64\Release\ghostcom.inf"),
+    [string]$InfPath = (Join-Path $PSScriptRoot "..\driver\build\x64\Release\ghostcom.inf"),
     [string]$HardwareId = "Root\GhostCOM"
 )
 

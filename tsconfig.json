@@ -2,7 +2,7 @@
   // Shared TypeScript base for every package in the monorepo. This file
   // deliberately declares no inputs and no output directory — it is only
   // ever consumed via "extends". Each publishable package sets its own
-  // rootDir/outDir/include (see src/node/tsconfig.json).
+  // rootDir/outDir/include (see node/tsconfig.json).
   //
   // "files": [] keeps a stray `tsc` at the repo root a no-op instead of
   // sweeping up every .ts file in scripts/ and src/. Child configs that

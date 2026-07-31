@@ -51,13 +51,13 @@ This is a Bun **workspace monorepo**. Root scripts delegate to
 - Everything: `bun run build` (driver → node → rust)
 - Driver: `bun run build:driver` → `scripts/build-driver.ps1`
   (handles MSBuild + signing + catalog)
-- Node binding: `bun run build:node`, or inside `src/node/`:
+- Node binding: `bun run build:node`, or inside `node/`:
   `bunx napi build --manifest-path addon/Cargo.toml --release -o addon`
   followed by `bunx tsc -p tsconfig.json`
 - Rust crate: `bun run build:rust`
 - Typecheck: `bun run typecheck`
 
-Each package under `src/` is independently buildable; `cd src/node &&
+Each package under `src/` is independently buildable; `cd node &&
 bun run build` works standalone.
 
 ### Signing
@@ -71,23 +71,36 @@ bun run build` works standalone.
 Monorepo: one shared kernel driver, one self-contained publishable
 package per language binding.
 
+Top-level directories are the packages themselves — there is no `src/`
+wrapper. Everything was hoisted out of `src/` on 2026-07-31, mainly so
+the Go module path is `github.com/cinderblock/ghostcom/go` rather than
+`.../src/go`.
+
 ```
-src/driver/            KMDF kernel driver (C) — shared, not published alone
-src/node/              npm package "ghostcom"
+driver/            KMDF kernel driver (C) — shared, not published alone
+  └── src/             the C sources (driver.c, ioctls.h, …)
+node/              npm package "ghostcom"
   ├── addon/           Rust napi-rs native addon
   ├── ts/              TypeScript library source
   ├── examples/        runnable examples
   └── tests/           integration tests (run from root: `bun run test`)
-src/rust/              crates.io "ghostcom" — skeleton, protocol types only
+rust/              crates.io "ghostcom" — library + `ghostcom` CLI
+python/            PyPI "ghostcom" — pure ctypes, no compiled extension
+go/                Go module — pure syscall, no cgo, no dependencies
+scripts/           build orchestration, driver install, test runner
 ```
 
-Three layers in the Node binding:
-1. **KMDF kernel driver** (`src/driver/src/`) — creates virtual COM ports
-2. **Rust native addon** (`src/node/addon/src/`) — bridges driver to Node.js via N-API
-3. **TypeScript API** (`src/node/ts/`) — user-facing API
+The three non-Node bindings are deliberately **pure** — no compiled
+extension, no cgo — so each ships as one universal artifact. The driver
+is the only architecture-specific piece.
 
-`src/driver/src/ioctls.h` is the canonical IOCTL protocol definition.
-`src/node/addon/src/wire.rs` and `src/rust/src/wire.rs` are hand-kept
+Three layers in the Node binding:
+1. **KMDF kernel driver** (`driver/src/`) — creates virtual COM ports
+2. **Rust native addon** (`node/addon/src/`) — bridges driver to Node.js via N-API
+3. **TypeScript API** (`node/ts/`) — user-facing API
+
+`driver/src/ioctls.h` is the canonical IOCTL protocol definition.
+`node/addon/src/wire.rs` and `rust/src/wire.rs` are hand-kept
 mirrors of it — change all three together.
 
 The driver creates two device types per virtual port:

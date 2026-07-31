@@ -5,7 +5,7 @@
 Convert the flat single-package layout (`driver/`, `addon/`, `src/`,
 `examples/`, `tests/` at the repo root) into a monorepo where each
 language binding is a self-contained publishable package under `src/`,
-all sharing one kernel driver at `src/driver/`.
+all sharing one kernel driver at `driver/`.
 
 Why: we want to add pure-Rust, Python, and C# bindings, and publish
 signed packages to multiple registries. Today the npm package *is* the
@@ -25,13 +25,13 @@ repo, so there is nowhere for a second binding to live.
 
 ## Decisions already made (don't re-ask)
 
-1. **`tests/` moves to `src/node/tests/`.** Every path constant inside
+1. **`tests/` moves to `node/tests/`.** Every path constant inside
    the test files is relative (`../addon/ghostcom.node`,
    `../dist/index.js`), so moving the directory one level deeper next to
    `addon/` and `dist/` keeps them all resolving with *zero* edits
    inside the test files. Only the `TESTS` array in
    `scripts/run-tests.ts` needs new paths.
-2. **`src/rust/` skeleton gets built now**, not deferred — a minimal
+2. **`rust/` skeleton gets built now**, not deferred — a minimal
    crate that actually compiles, so `build:rust` / `pack:rust` in the
    orchestrator are real rather than dead code.
 3. **Stale doc paths:** rewrite `REVIEW.md`, `ISSUES.md`, `TODO.md`
@@ -42,7 +42,7 @@ repo, so there is nowhere for a second binding to live.
 4. The driver is **not** published as its own package. Each binding
    bundles signed driver binaries into its own gitignored `driver/`
    directory, staged at publish time.
-5. `src/driver/src/ioctls.h` stays the canonical IOCTL definition.
+5. `driver/src/ioctls.h` stays the canonical IOCTL definition.
 
 ## Deviations from the plan as written (and why)
 
@@ -50,7 +50,7 @@ These are places the supplied plan was under-specified or would have
 broken something. Recorded so a future session doesn't "fix" them back.
 
 - **The `.node` copy step must survive.** The plan's new
-  `src/node/package.json` drops the
+  `node/package.json` drops the
   `Copy-Item ghostcom.win32-x64-msvc.node -> ghostcom.node` half of
   `build:addon`. Both `ts/control.ts` and `ts/port.ts` do
   `require("../addon/ghostcom.node")`, so dropping it breaks every
@@ -58,7 +58,7 @@ broken something. Recorded so a future session doesn't "fix" them back.
 - **Root devDependencies keep `allure-commandline`.** The plan trims
   root devDeps to three packages, but `scripts/run-tests.ts` and
   `scripts/generate-allure-report.ts` live at the root and need it.
-  `serialport` moves to `src/node` devDeps, since it is only used by the
+  `serialport` moves to `node` devDeps, since it is only used by the
   Node binding's tests.
 - **`.gitignore` is merged, not replaced.** The plan's version omits the
   `.claude/*` re-include rules, the Allure entries, `.cargo/config.toml`,
@@ -77,19 +77,19 @@ broken something. Recorded so a future session doesn't "fix" them back.
 **All steps complete.** Landed as commit `1f2486d`
 ("refactor: restructure into a monorepo under src/", 111 files).
 
-- [x] 1. Move driver: `driver/` → `src/driver/`
-- [x] 2. Move addon: `addon/` → `src/node/addon/`
-- [x] 3. Move TS sources: `src/*.ts` → `src/node/ts/`
-- [x] 4. Move examples → `src/node/examples/`, fix their imports
-- [x] 5. Move tests → `src/node/tests/` (no in-file edits)
-- [x] 6. Split `package.json` (root workspace + `src/node` publishable)
-- [x] 7. Split `tsconfig.json` (root base + `src/node` extends it)
+- [x] 1. Move driver: `driver/` → `driver/`
+- [x] 2. Move addon: `addon/` → `node/addon/`
+- [x] 3. Move TS sources: `src/*.ts` → `node/ts/`
+- [x] 4. Move examples → `node/examples/`, fix their imports
+- [x] 5. Move tests → `node/tests/` (no in-file edits)
+- [x] 6. Split `package.json` (root workspace + `node` publishable)
+- [x] 7. Split `tsconfig.json` (root base + `node` extends it)
 - [x] 8. Update PowerShell scripts' driver paths
 - [x] 9. Update `scripts/run-tests.ts`, `check-zombies.ts`
 - [x] 10. Write `scripts/build.ts` orchestrator
-- [x] 11. Add `src/node/ts/driver-path.ts`
+- [x] 11. Add `node/ts/driver-path.ts`
 - [x] 12. Merge `.gitignore`
-- [x] 13. Create `src/rust/` skeleton crate
+- [x] 13. Create `rust/` skeleton crate
 - [x] 14. Update `.github/workflows/ci.yml`
 - [x] 15. READMEs (root overview + per-package)
 - [x] 16. Rewrite stale paths in REVIEW/ISSUES; note in ATTEMPTS
@@ -105,12 +105,12 @@ broken something. Recorded so a future session doesn't "fix" them back.
 - **`git mv` on a directory carries untracked contents along**, so the
   driver's build output tree moved with it rather than being orphaned.
 - **`bun install` does not hoist `serialport` to the root** — it lands
-  in `src/node/node_modules/`. That is fine: the tests live in
-  `src/node/tests/`, so resolution walks up and finds it. Verified.
+  in `node/node_modules/`. That is fine: the tests live in
+  `node/tests/`, so resolution walks up and finds it. Verified.
 - **Bun does not create a root `node_modules/ghostcom` workspace
   symlink.** Nothing needs it — the only `from "ghostcom"` occurrences
   are inside JSDoc examples.
-- **`src/node/addon/index.d.ts` is 0 bytes** — and was already 0 bytes
+- **`node/addon/index.d.ts` is 0 bytes** — and was already 0 bytes
   in the previous commit. Pre-existing, not caused by the move, but it
   means the published package ships an empty type surface for the
   native binding. Worth fixing separately.
@@ -143,7 +143,7 @@ All eight checks from the plan, run against a real driver install:
 |---|-------|--------|
 | 1 | Driver builds | Pass — compiles, `Inf2Cat` generates catalogs, signing succeeds (direct invocation; see gotcha above) |
 | 2 | Addon builds | Pass — `bun run build:node` → `addon/ghostcom.node` |
-| 3 | TypeScript compiles | Pass — 28 files in `src/node/dist/`, typecheck clean |
+| 3 | TypeScript compiles | Pass — 28 files in `node/dist/`, typecheck clean |
 | 4 | Require path resolves | Pass — loaded `dist/index.js`, `isDriverInstalled()` → `true`, `driverVersion()` → `0.1.0` |
 | 5 | Examples run | Pass — `echo.ts 47` created COM47; no zombie left behind |
 | 6 | Root orchestration | Pass — `build:node`, `build:rust`, `stage:driver`, `typecheck`, `clean` all exercised |
@@ -170,7 +170,7 @@ it did not create the things. Current gaps, most blocking first:
 3. **No ARM64 driver build.** `PLATFORMS` in `build.ts` and the staging
    layout handle it; no cross toolchain is configured, so `stage:driver`
    just reports it as skipped.
-4. **`src/rust` is protocol types only** — no `Port`, no streams, no
+4. **`rust` is protocol types only** — no `Port`, no streams, no
    I/O. Not usable for anything but hand-rolled `DeviceIoControl`.
 5. **No Go, Python, or C# bindings.** Go was never in scope. Python and
    C# are named in the README roadmap only; no code exists.
@@ -178,12 +178,12 @@ it did not create the things. Current gaps, most blocking first:
    asked for a check that compiles a small C program and a small Rust
    program, prints struct sizes + IOCTL codes from each, and asserts
    they match. `ioctls.h` now has *three* hand-kept mirrors
-   (`src/node/addon/src/wire.rs` + `platform/windows/ioctls.rs`,
-   `src/rust/src/wire.rs` + `ioctl.rs`) and nothing verifies they agree.
+   (`node/addon/src/wire.rs` + `platform/windows/ioctls.rs`,
+   `rust/src/wire.rs` + `ioctl.rs`) and nothing verifies they agree.
    This is the highest-value missing safeguard in the restructure.
 7. **Full test suite not run** — only `e2e.test.ts` (8/8).
 8. Two pre-existing bugs, unfixed: the Bun-spawn `Cert:` failure and the
-   0-byte `src/node/addon/index.d.ts`.
+   0-byte `node/addon/index.d.ts`.
 
 Verified working since the initial write-up: `pack:rust`
 (`cargo package` → 15 files, verify-compiles) and `pack:node`
@@ -197,7 +197,7 @@ Verified working since the initial write-up: `pack:rust`
    fix it separately by having `scripts/build.ts` pass an explicit
    `PSModulePath` (or invoke `pwsh` rather than `powershell`) — small,
    but wants its own verify cycle rather than riding along here.
-2. **`src/node/addon/index.d.ts` is empty.** Should napi be regenerating
+2. **`node/addon/index.d.ts` is empty.** Should napi be regenerating
    it? Recommendation: investigate separately; it affects published
    types today, independent of the move.
 3. **Converge `wire.rs`.** The addon and the crate now hold duplicate
@@ -210,7 +210,7 @@ Verified working since the initial write-up: `pack:rust`
 - [x] Settled the three under-specified decisions with the user.
 - [x] Executed all 17 steps; committed as `1f2486d` on `master`.
 - [x] Ran the full verification matrix (table above) — all pass.
-- [x] Ran `bun test src/node/tests/e2e.test.ts` from the new location:
+- [x] Ran `bun test node/tests/e2e.test.ts` from the new location:
       **8 pass, 0 fail, 32 expect() calls** — matches the documented
       "8 e2e" baseline. Confirms the moved tests resolve their addon and
       dist paths correctly. No zombie ports left afterwards.

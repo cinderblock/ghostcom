@@ -2,7 +2,7 @@
 /**
  * Monorepo build orchestrator.
  *
- * Every package under src/ is independently buildable — `cd src/node &&
+ * Every package under src/ is independently buildable — `cd node &&
  * bun run build` works on its own, and that is what a release pipeline
  * for a single binding would call. This script is the convenience layer
  * on top: it knows the set of packages, the order they build in, and
@@ -24,11 +24,11 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 
-const DRIVER_DIR = path.join(ROOT, "src", "driver");
-const NODE_DIR = path.join(ROOT, "src", "node");
-const RUST_DIR = path.join(ROOT, "src", "rust");
-const PYTHON_DIR = path.join(ROOT, "src", "python");
-const GO_DIR = path.join(ROOT, "src", "go");
+const DRIVER_DIR = path.join(ROOT, "driver");
+const NODE_DIR = path.join(ROOT, "node");
+const RUST_DIR = path.join(ROOT, "rust");
+const PYTHON_DIR = path.join(ROOT, "python");
+const GO_DIR = path.join(ROOT, "go");
 
 /* Packages that bundle driver binaries at publish time. Each gets a
  * gitignored driver/ directory populated by `stage:driver`.
@@ -122,7 +122,7 @@ function buildNode(): void {
 
 function buildRust(): void {
   if (!existsSync(path.join(RUST_DIR, "Cargo.toml"))) {
-    console.log("src/rust has no Cargo.toml — skipping.");
+    console.log("rust has no Cargo.toml — skipping.");
     return;
   }
   run("cargo", ["build", "--release"], RUST_DIR);
@@ -206,7 +206,7 @@ function packRust(): void {
 
 function buildPython(): void {
   if (!existsSync(path.join(PYTHON_DIR, "pyproject.toml"))) {
-    console.log("src/python has no pyproject.toml — skipping.");
+    console.log("python has no pyproject.toml — skipping.");
     return;
   }
   // Pure Python: there is nothing to compile, so "building" is an
@@ -222,7 +222,7 @@ function buildPython(): void {
 
 function buildGo(): void {
   if (!existsSync(path.join(GO_DIR, "go.mod"))) {
-    console.log("src/go has no go.mod — skipping.");
+    console.log("go has no go.mod — skipping.");
     return;
   }
   run("go", ["build", "./..."], GO_DIR);
@@ -246,7 +246,7 @@ function packGo(): void {
     ["linux", "amd64"],
     ["darwin", "arm64"],
   ]) {
-    console.log(`\n→ [src/go] cross-build ${goos}/${goarch}`);
+    console.log(`\n→ [go] cross-build ${goos}/${goarch}`);
     const r = spawnSync("go", ["build", "./..."], {
       cwd: GO_DIR,
       stdio: "inherit",
@@ -259,7 +259,7 @@ function packGo(): void {
 }
 
 function typecheck(): void {
-  run("bunx", ["tsc", "-p", path.join("src", "node", "tsconfig.json"), "--noEmit"]);
+  run("bunx", ["tsc", "-p", path.join("node", "tsconfig.json"), "--noEmit"]);
 }
 
 function test(args: string[]): void {
@@ -327,10 +327,10 @@ const COMMANDS: Record<string, { describe: string; run: (a: string[]) => void }>
     describe: "Copy driver binaries into each package's driver/ (no signing)",
     run: stageDriver,
   },
-  "pack:node": { describe: "Stage driver, build, and `npm pack` src/node", run: packNode },
-  "pack:rust": { describe: "Stage driver and `cargo package` src/rust", run: packRust },
+  "pack:node": { describe: "Stage driver, build, and `npm pack` node", run: packNode },
+  "pack:rust": { describe: "Stage driver and `cargo package` rust", run: packRust },
   "pack:python": { describe: "Stage driver and build a wheel + sdist", run: packPython },
-  "pack:go": { describe: "Cross-build src/go for every claimed target", run: packGo },
+  "pack:go": { describe: "Cross-build go for every claimed target", run: packGo },
   "install:driver": {
     describe: "Install the built driver on this machine",
     run: (a) => powershell("install-driver.ps1", a),

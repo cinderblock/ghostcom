@@ -37,7 +37,7 @@ Write-Host "Configuration: $Configuration"
 Write-Host "Platform:      $Platform"
 Write-Host ""
 
-$driverDir = Join-Path $PSScriptRoot "..\src\driver"
+$driverDir = Join-Path $PSScriptRoot "..\driver"
 $projectFile = Join-Path $driverDir "ghostcom.vcxproj"
 
 # ── ARM64 preflight ───────────────────────────────────────────
@@ -117,8 +117,8 @@ if (-not (Test-Path $projectFile)) {
     Write-Host "Quick setup:" -ForegroundColor Cyan
     Write-Host "1. Open Visual Studio"
     Write-Host "2. Create new project → 'Kernel Mode Driver, Empty (KMDF)'"
-    Write-Host "3. Add existing source files from src/driver/src/"
-    Write-Host "4. Save the project as src/driver/ghostcom.vcxproj"
+    Write-Host "3. Add existing source files from driver/src/"
+    Write-Host "4. Save the project as driver/ghostcom.vcxproj"
     Write-Host ""
     Write-Host "Or use the EWDK (Enterprise WDK) standalone build environment."
     exit 1
@@ -148,12 +148,23 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ""
 Write-Host "Build succeeded! Output: $buildDir" -ForegroundColor Green
 
-# ── Copy INF ───────────────────────────────────────────────────
+# ── Copy INFs ──────────────────────────────────────────────────
+#
+# ALL of them, not just ghostcom.inf. ghostcom-port.inf installs the
+# enumerated COM port PDOs, and Inf2Cat below catalogues every INF it
+# finds in the output directory — so copying only one produced a
+# package that silently lacked the port INF and its catalog. That went
+# unnoticed for a while because stale copies from earlier builds were
+# sitting in the output directory; it only shows up after a clean.
 
-$infSrc = Join-Path $driverDir "ghostcom.inf"
-if (Test-Path $infSrc) {
-    Copy-Item $infSrc $buildDir -Force
-    Write-Host "Copied INF file to output directory."
+$infs = @(Get-ChildItem -Path $driverDir -Filter "*.inf" -File)
+if ($infs.Count -eq 0) {
+    Write-Warning "No INF files found in $driverDir."
+} else {
+    foreach ($inf in $infs) {
+        Copy-Item $inf.FullName $buildDir -Force
+    }
+    Write-Host "Copied $($infs.Count) INF file(s) to output directory: $(($infs.Name) -join ', ')"
 }
 
 # ── Self-sign for testing ─────────────────────────────────────
@@ -224,9 +235,20 @@ if (-not $NoSign) {
             }
             Write-Host "Generating catalog for $Platform (/os:$inf2catOs)..."
             & $inf2cat /driver:$buildDir /os:$inf2catOs
-            $catPath = Join-Path $buildDir "ghostcom.cat"
-            if (Test-Path $catPath) {
-                & $signtool sign /fd SHA256 /a /s My /n $certName $catPath
+
+            # Sign EVERY catalog Inf2Cat produced, not just ghostcom.cat.
+            # One catalog is generated per INF, so ghostcom-port.cat was
+            # being emitted and then left unsigned — which defeats the
+            # point of having it.
+            $cats = @(Get-ChildItem -Path $buildDir -Filter "*.cat" -File)
+            if ($cats.Count -eq 0) {
+                Write-Warning "Inf2Cat produced no catalogs."
+            }
+            foreach ($cat in $cats) {
+                & $signtool sign /fd SHA256 /a /s My /n $certName $cat.FullName
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "Failed to sign $($cat.Name)."
+                }
             }
         }
     } else {

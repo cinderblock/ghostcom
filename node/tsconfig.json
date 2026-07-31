@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "ts"
+  },
+  // Only the library source is compiled. examples/ and tests/ are run
+  // directly by Bun and are not part of the published surface, so they
+  // stay out of dist/.
+  "include": ["ts/**/*.ts"],
+  "exclude": ["node_modules", "dist", "addon", "driver", "examples", "tests"]
+}

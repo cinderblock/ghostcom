@@ -1,10 +1,10 @@
 {
   "name": "ghostcom-monorepo",
   "private": true,
-  "description": "Workspace root for GhostCOM — the KMDF driver plus its per-language bindings. Not published; see src/node (npm) and src/rust (crates.io).",
+  "description": "Workspace root for GhostCOM — the KMDF driver plus its per-language bindings. Not published; see node (npm) and rust (crates.io).",
   "type": "module",
   "workspaces": [
-    "src/node"
+    "node"
   ],
   "scripts": {
     "build": "bun run scripts/build.ts build",

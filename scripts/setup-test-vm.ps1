@@ -106,7 +106,7 @@ Write-Host ""
 Write-Host "To share the driver folder with the VM after Windows is installed:"
 # Derived from $PSScriptRoot rather than hardcoded, so renaming or
 # relocating the checkout cannot leave this printing a dead path.
-$driverRelease = Join-Path (Split-Path -Parent $PSScriptRoot) "src\driver\x64\Release"
+$driverRelease = Join-Path (Split-Path -Parent $PSScriptRoot) "driver\x64\Release"
 Write-Host "  Copy-VMFile '$VMName' -SourcePath '$driverRelease' -DestinationPath 'C:\DriverPackage' -CreateFullPath -FileSource Host"
 Write-Host ""
 Write-Host "Starting VM now..."

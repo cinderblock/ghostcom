@@ -37,7 +37,7 @@ is signing + publishing, not writing code.
 ## Layout
 
 ```
-src/python/
+python/
   pyproject.toml         pure wheel, os marker win32
   README.md
   ghostcom/
@@ -49,8 +49,8 @@ src/python/
     __main__.py          `python -m ghostcom` CLI
   driver/                staged at publish (gitignored)
 
-src/go/
-  go.mod                 module github.com/cinderblock/node-null/src/go
+go/
+  go.mod                 module github.com/cinderblock/node-null/go
   README.md
   ghostcom.go            public API
   wire_windows.go        struct definitions + size asserts
