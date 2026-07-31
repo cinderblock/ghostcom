@@ -223,12 +223,12 @@ driver, rather than one big unverifiable drop.
   consuming exactly 865/865 bytes is what proves records never
   interleave.
 
-## Not implemented
+## Complete
 
-The Node binding still exposes two things this crate does not:
-`IOCTL_GCOM_INJECT_RX_ERRORS` (error injection) and
-`IOCTL_GCOM_SET_DROP_POLICY`. Neither is needed for "trying basic
-things", so they are deliberately left out for now.
+The crate now covers the driver's full IOCTL protocol: control ops,
+data path, signal watching, and fault injection
+(`IOCTL_GCOM_INJECT_RX_ERRORS`, `IOCTL_GCOM_SET_DROP_POLICY`). It no
+longer trails the Node binding.
 
 ## Progress log
 

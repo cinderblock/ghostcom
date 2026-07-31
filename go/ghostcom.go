@@ -327,6 +327,113 @@ func (p *Port) SetSignals(dtr, rts bool) error {
 	return err
 }
 
+// InjectableErrors selects which RX faults to latch for the COM side.
+//
+// Mirrors the other bindings' vocabulary so documentation transfers.
+// The zero value injects nothing.
+type InjectableErrors struct {
+	// Framing: receiver did not see the stop bit when expected (CE_FRAME).
+	Framing bool
+	// Parity: received parity bit did not match the configured parity.
+	Parity bool
+	// Overrun: UART FIFO overrun — a byte was lost before servicing.
+	Overrun bool
+	// RxOverflow: driver-queue overflow (CE_RXOVER). Usually
+	// Port.SetDropPolicy is what you want; it sets this automatically
+	// when writes exceed the cap.
+	RxOverflow bool
+	// LineBreak: a break condition on the line. Also fires SerialEvBreak.
+	LineBreak bool
+	// FireEvent controls whether SerialEvErr is fired via WaitCommEvent.
+	// nil means "fire it if any error flag is set".
+	FireEvent *bool
+}
+
+// ErrorMask is the OR-ed SerialError* mask these flags represent.
+func (e InjectableErrors) ErrorMask() uint32 {
+	var m uint32
+	if e.Framing {
+		m |= SerialErrorFraming
+	}
+	if e.Parity {
+		m |= SerialErrorParity
+	}
+	if e.Overrun {
+		m |= SerialErrorOverrun
+	}
+	if e.RxOverflow {
+		m |= SerialErrorQueueOverrun
+	}
+	if e.LineBreak {
+		m |= SerialErrorBreak
+	}
+	return m
+}
+
+// EventMask is the OR-ed SerialEv* mask to fire alongside.
+func (e InjectableErrors) EventMask() uint32 {
+	any := e.ErrorMask() != 0
+	fire := any
+	if e.FireEvent != nil {
+		fire = *e.FireEvent
+	}
+	if !fire {
+		return 0
+	}
+	var m uint32
+	if any {
+		m |= SerialEvErr
+	}
+	if e.LineBreak {
+		// A break is an event an application may wait on independently
+		// of the error bit.
+		m |= SerialEvBreak
+	}
+	return m
+}
+
+// InjectErrors latches RX error flags for the COM side to observe.
+//
+// Emulates real UART and driver-queue faults without needing buggy
+// hardware, so an application's error-handling paths can be exercised.
+// Flags are latched — OR-ed into a pending set — and cleared when the
+// COM side reads them, matching hardware LSR semantics.
+func (p *Port) InjectErrors(e InjectableErrors) error {
+	return p.InjectRawErrors(e.ErrorMask(), e.EventMask())
+}
+
+// InjectRawErrors is InjectErrors with the raw masks.
+func (p *Port) InjectRawErrors(errorMask, fireEventMask uint32) error {
+	o, err := newOverlapped()
+	if err != nil {
+		return err
+	}
+	defer o.close()
+
+	req := InjectErrorsRequest{ErrorMask: errorMask, FireEventMask: fireEventMask}
+	_, err = p.dev.ioctlOverlapped(o, IoctlInjectRxErrors, asBytes(&req), 0)
+	return err
+}
+
+// SetDropPolicy caps how many bytes may sit queued for the COM side.
+//
+// Writes past the cap are dropped silently from the writer's point of
+// view, but latch SerialErrorQueueOverrun and fire SerialEvErr for the
+// reader — emulating a receiver that cannot keep up.
+//
+// Pass 0 to disable the cap and restore blocking backpressure.
+func (p *Port) SetDropPolicy(maxRxQueued uint32) error {
+	o, err := newOverlapped()
+	if err != nil {
+		return err
+	}
+	defer o.close()
+
+	req := SetDropPolicyRequest{MaxRxQueued: maxRxQueued}
+	_, err = p.dev.ioctlOverlapped(o, IoctlSetDropPolicy, asBytes(&req), 0)
+	return err
+}
+
 // CancelIO cancels in-flight I/O on this device.
 //
 // A reader blocked in Read waits indefinitely for bytes that may never

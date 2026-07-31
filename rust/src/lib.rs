@@ -52,5 +52,5 @@ pub mod wire;
 pub use control::{Control, MAX_PORTS};
 pub use error::{Error, Result};
 pub use port::{Port, PortReader, PortWriter};
-pub use signals::SignalWatcher;
+pub use signals::{InjectErrors, SignalWatcher};
 pub use sys::{BACKEND, SUPPORTED};

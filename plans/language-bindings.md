@@ -81,7 +81,13 @@ go/
       packages. Verified the Python binding resolves the *staged*
       bundle (`from_source_tree: False`), which validates the publish
       layout end to end.
-- [ ] 6b. CI: add both bindings to `build.yml`. **Next.**
+- [x] 6c. **Full protocol parity.** All four bindings now expose
+      fault injection and the RX drop policy, so every binding covers
+      the driver's complete IOCTL set. Verified against the live driver
+      in all three new bindings; Rust and Go compute identical masks
+      (error=0x0c, event=0x80) from the same ergonomic input, which is
+      the cross-binding consistency check.
+- [ ] 6b. CI: add Python and Go to `build.yml`. **Next.**
 - [ ] 7. Publish plumbing: PyPI trusted publishing, Go module tagging.
 
 ## Findings / gotchas

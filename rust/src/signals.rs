@@ -14,13 +14,16 @@ use std::mem;
 
 use crate::error::{Error, Result};
 use crate::ioctl::{
-    IOCTL_GCOM_GET_SIGNALS, IOCTL_GCOM_SET_SIGNALS, IOCTL_GCOM_WAIT_SIGNAL_CHANGE,
+    IOCTL_GCOM_GET_SIGNALS, IOCTL_GCOM_INJECT_RX_ERRORS, IOCTL_GCOM_SET_DROP_POLICY,
+    IOCTL_GCOM_SET_SIGNALS, IOCTL_GCOM_WAIT_SIGNAL_CHANGE,
 };
 use crate::sys::{Device, Overlapped};
 use crate::wire::{
-    GcomSetSignals, GcomSignalState, GCOM_CHANGED_BAUD, GCOM_CHANGED_BREAK, GCOM_CHANGED_CHARS,
+    GcomInjectErrors, GcomSetDropPolicy, GcomSetSignals, GcomSignalState, GCOM_CHANGED_BAUD, GCOM_CHANGED_BREAK, GCOM_CHANGED_CHARS,
     GCOM_CHANGED_COM_CLOSE, GCOM_CHANGED_COM_OPEN, GCOM_CHANGED_DTR, GCOM_CHANGED_HANDFLOW,
-    GCOM_CHANGED_LINE_CTRL, GCOM_CHANGED_RTS, GCOM_CHANGED_WAIT_MASK,
+    GCOM_CHANGED_LINE_CTRL, GCOM_CHANGED_RTS, GCOM_CHANGED_WAIT_MASK, SERIAL_ERROR_BREAK,
+    SERIAL_ERROR_FRAMING, SERIAL_ERROR_OVERRUN, SERIAL_ERROR_PARITY, SERIAL_ERROR_QUEUEOVERRUN,
+    SERIAL_EV_BREAK, SERIAL_EV_ERR,
 };
 use std::sync::Arc;
 
@@ -171,6 +174,148 @@ pub(crate) fn get_signals(device: &Device) -> Result<GcomSignalState> {
         });
     }
     Ok(state)
+}
+
+/// Which RX faults to latch for the COM side to observe.
+///
+/// Mirrors the Node binding's `InjectableErrors`, so the same vocabulary
+/// works across bindings. Build one with [`InjectErrors::none`] and the
+/// setters, or construct the literal directly.
+///
+/// ```
+/// # use ghostcom::signals::InjectErrors;
+/// let e = InjectErrors::none().parity(true).framing(true);
+/// assert_ne!(e.error_mask(), 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InjectErrors {
+    /// Receiver did not see the stop bit when expected (`CE_FRAME`).
+    pub framing: bool,
+    /// Received parity bit did not match the configured parity.
+    pub parity: bool,
+    /// UART FIFO overrun — a byte was lost before the CPU serviced it.
+    pub overrun: bool,
+    /// Driver-queue overflow — the software buffer filled up.
+    ///
+    /// Usually [`crate::Port::set_drop_policy`] is what you want; it
+    /// sets this automatically when writes exceed the cap.
+    pub rx_overflow: bool,
+    /// A break condition on the line. Also fires `SERIAL_EV_BREAK`.
+    pub line_break: bool,
+    /// Also fire `SERIAL_EV_ERR` via `WaitCommEvent`.
+    ///
+    /// `None` means "fire it if any error flag is set", matching the
+    /// Node binding's default.
+    pub fire_event: Option<bool>,
+}
+
+impl InjectErrors {
+    /// No errors set.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Set the framing flag.
+    pub fn framing(mut self, on: bool) -> Self {
+        self.framing = on;
+        self
+    }
+    /// Set the parity flag.
+    pub fn parity(mut self, on: bool) -> Self {
+        self.parity = on;
+        self
+    }
+    /// Set the FIFO-overrun flag.
+    pub fn overrun(mut self, on: bool) -> Self {
+        self.overrun = on;
+        self
+    }
+    /// Set the driver-queue-overflow flag.
+    pub fn rx_overflow(mut self, on: bool) -> Self {
+        self.rx_overflow = on;
+        self
+    }
+    /// Set the line-break flag.
+    pub fn line_break(mut self, on: bool) -> Self {
+        self.line_break = on;
+        self
+    }
+    /// Force `SERIAL_EV_ERR` on or off, overriding the default.
+    pub fn fire_event(mut self, on: bool) -> Self {
+        self.fire_event = Some(on);
+        self
+    }
+
+    /// The OR-ed `SERIAL_ERROR_*` mask this represents.
+    pub fn error_mask(&self) -> u32 {
+        let mut m = 0;
+        if self.framing {
+            m |= SERIAL_ERROR_FRAMING;
+        }
+        if self.parity {
+            m |= SERIAL_ERROR_PARITY;
+        }
+        if self.overrun {
+            m |= SERIAL_ERROR_OVERRUN;
+        }
+        if self.rx_overflow {
+            m |= SERIAL_ERROR_QUEUEOVERRUN;
+        }
+        if self.line_break {
+            m |= SERIAL_ERROR_BREAK;
+        }
+        m
+    }
+
+    /// The OR-ed `SERIAL_EV_*` mask to fire alongside.
+    ///
+    /// Defaults to `SERIAL_EV_ERR` when any error is set, plus
+    /// `SERIAL_EV_BREAK` when the break flag is — a break is an event
+    /// an application may be waiting on independently of the error.
+    pub fn event_mask(&self) -> u32 {
+        let any = self.error_mask() != 0;
+        let fire = self.fire_event.unwrap_or(any);
+        if !fire {
+            return 0;
+        }
+        let mut m = 0;
+        if any {
+            m |= SERIAL_EV_ERR;
+        }
+        if self.line_break {
+            m |= SERIAL_EV_BREAK;
+        }
+        m
+    }
+}
+
+/// Latch RX error flags on a companion device.
+pub(crate) fn inject_errors(device: &Device, error_mask: u32, fire_event_mask: u32) -> Result<()> {
+    let mut ov = Overlapped::new()?;
+    let request = GcomInjectErrors {
+        error_mask,
+        fire_event_mask,
+    };
+    let size = mem::size_of::<GcomInjectErrors>();
+
+    // SAFETY: #[repr(C)] plain-old-data.
+    let input = unsafe { std::slice::from_raw_parts(&request as *const _ as *const u8, size) };
+
+    device.ioctl_overlapped(&mut ov, IOCTL_GCOM_INJECT_RX_ERRORS, input, &mut [])?;
+    Ok(())
+}
+
+/// Cap the bytes queued for the COM side. 0 disables the cap.
+pub(crate) fn set_drop_policy(device: &Device, max_rx_queued: u32) -> Result<()> {
+    let mut ov = Overlapped::new()?;
+    let request = GcomSetDropPolicy { max_rx_queued };
+    let size = mem::size_of::<GcomSetDropPolicy>();
+
+    // SAFETY: #[repr(C)] plain-old-data.
+    let input = unsafe { std::slice::from_raw_parts(&request as *const _ as *const u8, size) };
+
+    device.ioctl_overlapped(&mut ov, IOCTL_GCOM_SET_DROP_POLICY, input, &mut [])?;
+    Ok(())
 }
 
 /// Set the companion-side output signals.

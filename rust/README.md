@@ -20,9 +20,10 @@ Implemented and verified against a running driver:
   DTR/RTS, flow control, or opens/closes the port; plus reading a
   snapshot and setting companion-side DTR/RTS
 
-**Not implemented yet**: error injection and the RX drop policy
-(`IOCTL_GCOM_INJECT_RX_ERRORS`, `IOCTL_GCOM_SET_DROP_POLICY`), which
-the Node binding exposes. Progress is tracked in `plans/rust-cli.md`.
+- fault injection — latch RX errors and cap the COM-side queue
+
+That is **full coverage of the driver's IOCTL protocol**; the crate no
+longer trails the Node binding.
 
 **If you need a full GhostCOM integration right now, use the Node.js
 package** — see [`node`](../node/) in the repository.

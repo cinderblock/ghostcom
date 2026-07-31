@@ -21,6 +21,7 @@ import ctypes
 
 from . import _ioctl
 from ._win import Device, GhostComError, Overlapped
+from . import _wire
 from ._wire import GcomSetSignals, GcomSignalState
 
 __all__ = ["Port", "PortReader", "PortWriter", "SignalWatcher"]
@@ -85,6 +86,101 @@ class Port:
             self._device.ioctl_overlapped(
                 ov,
                 _ioctl.IOCTL_GCOM_SET_SIGNALS,
+                bytes(memoryview(request).cast("B")),
+                0,
+            )
+        finally:
+            ov.close()
+
+    def inject_errors(
+        self,
+        *,
+        framing: bool = False,
+        parity: bool = False,
+        overrun: bool = False,
+        rx_overflow: bool = False,
+        line_break: bool = False,
+        fire_event: bool | None = None,
+    ) -> None:
+        """Latch RX error flags for the COM side to observe.
+
+        Emulates real UART and driver-queue faults without needing buggy
+        hardware, so an application's error-handling paths can be
+        exercised. Flags are latched — OR-ed into a pending set — and
+        cleared when the COM side reads them via ``ClearCommError``,
+        matching hardware LSR semantics.
+
+        :param framing: receiver missed the stop bit (``CE_FRAME``)
+        :param parity: parity bit mismatch (``CE_RXPARITY``)
+        :param overrun: UART FIFO overrun; a byte was lost (``CE_OVERRUN``)
+        :param rx_overflow: driver-queue overflow (``CE_RXOVER``). Usually
+            :meth:`set_drop_policy` is what you want — it sets this
+            automatically when writes exceed the cap.
+        :param line_break: break condition (``CE_BREAK``)
+        :param fire_event: also fire ``SERIAL_EV_ERR`` via
+            ``WaitCommEvent``. ``None`` means "fire it if any error flag
+            is set", matching the other bindings.
+        """
+        error_mask = 0
+        if framing:
+            error_mask |= _wire.SERIAL_ERROR_FRAMING
+        if parity:
+            error_mask |= _wire.SERIAL_ERROR_PARITY
+        if overrun:
+            error_mask |= _wire.SERIAL_ERROR_OVERRUN
+        if rx_overflow:
+            error_mask |= _wire.SERIAL_ERROR_QUEUEOVERRUN
+        if line_break:
+            error_mask |= _wire.SERIAL_ERROR_BREAK
+
+        fire = (error_mask != 0) if fire_event is None else fire_event
+        event_mask = 0
+        if fire:
+            if error_mask:
+                event_mask |= _wire.SERIAL_EV_ERR
+            if line_break:
+                # A break is an event an application may wait on
+                # independently of the error bit.
+                event_mask |= _wire.SERIAL_EV_BREAK
+
+        self.inject_raw_errors(error_mask, event_mask)
+
+    def inject_raw_errors(self, error_mask: int, fire_event_mask: int = 0) -> None:
+        """Like :meth:`inject_errors`, but takes the raw masks.
+
+        ``error_mask`` is OR-ed ``SERIAL_ERROR_*``; ``fire_event_mask``
+        is OR-ed ``SERIAL_EV_*``. Both are in :mod:`ghostcom._wire`.
+        """
+        ov = Overlapped()
+        try:
+            request = _wire.GcomInjectErrors(
+                error_mask=error_mask, fire_event_mask=fire_event_mask
+            )
+            self._device.ioctl_overlapped(
+                ov,
+                _ioctl.IOCTL_GCOM_INJECT_RX_ERRORS,
+                bytes(memoryview(request).cast("B")),
+                0,
+            )
+        finally:
+            ov.close()
+
+    def set_drop_policy(self, max_rx_queued: int) -> None:
+        """Cap how many bytes may sit queued for the COM side.
+
+        Writes past the cap are dropped silently from the writer's point
+        of view, but latch ``SERIAL_ERROR_QUEUEOVERRUN`` and fire
+        ``SERIAL_EV_ERR`` for the reader — emulating a receiver that
+        cannot keep up.
+
+        Pass 0 to disable the cap and restore blocking backpressure.
+        """
+        ov = Overlapped()
+        try:
+            request = _wire.GcomSetDropPolicy(max_rx_queued=max_rx_queued)
+            self._device.ioctl_overlapped(
+                ov,
+                _ioctl.IOCTL_GCOM_SET_DROP_POLICY,
                 bytes(memoryview(request).cast("B")),
                 0,
             )

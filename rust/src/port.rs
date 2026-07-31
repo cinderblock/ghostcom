@@ -23,6 +23,7 @@
 use std::sync::Arc;
 
 use crate::error::Result;
+use crate::signals::InjectErrors;
 use crate::sys::{Device, Overlapped};
 
 /// An open companion device for one virtual port.
@@ -96,6 +97,40 @@ impl Port {
             device: Arc::clone(&self.device),
             ov: Overlapped::new()?,
         })
+    }
+
+    /// Latch RX error flags that the COM side will see on its next
+    /// `ClearCommError` / `IOCTL_SERIAL_GET_COMMSTATUS`.
+    ///
+    /// Emulates real UART and driver-queue faults without needing buggy
+    /// hardware, so an application's error-handling paths can be
+    /// exercised. Flags are latched — OR-ed into a pending set — and
+    /// cleared when the COM side reads them, matching hardware LSR
+    /// semantics.
+    pub fn inject_errors(&self, errors: InjectErrors) -> Result<()> {
+        crate::signals::inject_errors(&self.device, errors.error_mask(), errors.event_mask())
+    }
+
+    /// Like [`Port::inject_errors`], but takes the raw masks.
+    ///
+    /// `error_mask` is OR-ed `SERIAL_ERROR_*` bits; `fire_event_mask` is
+    /// OR-ed `SERIAL_EV_*` bits to additionally fire via
+    /// `WaitCommEvent`. Both live in [`crate::wire`].
+    pub fn inject_raw_errors(&self, error_mask: u32, fire_event_mask: u32) -> Result<()> {
+        crate::signals::inject_errors(&self.device, error_mask, fire_event_mask)
+    }
+
+    /// Cap how many bytes may sit queued for the COM side.
+    ///
+    /// Writes past the cap are dropped silently from the writer's point
+    /// of view, but latch `SERIAL_ERROR_QUEUEOVERRUN` and fire
+    /// `SERIAL_EV_ERR` for the reader — emulating a receiver that can't
+    /// keep up.
+    ///
+    /// Pass 0 to disable the cap and restore the default blocking
+    /// backpressure.
+    pub fn set_drop_policy(&self, max_rx_queued: u32) -> Result<()> {
+        crate::signals::set_drop_policy(&self.device, max_rx_queued)
     }
 
     /// Cancel in-flight I/O on this device.

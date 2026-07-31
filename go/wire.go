@@ -112,6 +112,29 @@ type SetSignalsRequest struct {
 	RtsState uint32
 }
 
+// InjectErrorsRequest is the payload for "inject RX errors".
+//
+// ErrorMask is OR-ed SerialError* bits; it is latched into the port
+// pair's pending-errors field and consumed by the COM side's next
+// ClearCommError / IOCTL_SERIAL_GET_COMMSTATUS.
+//
+// FireEventMask is OR-ed SerialEv* bits to additionally fire via
+// WaitCommEvent.
+type InjectErrorsRequest struct {
+	ErrorMask     uint32
+	FireEventMask uint32
+}
+
+// SetDropPolicyRequest is the payload for "set RX drop policy".
+//
+// MaxRxQueued caps the companion-to-COM fill level; overflow is dropped
+// silently from the writer's perspective but latches
+// SerialErrorQueueOverrun and fires SerialEvErr for the reader. 0
+// disables the policy — the default, blocking backpressure.
+type SetDropPolicyRequest struct {
+	MaxRxQueued uint32
+}
+
 // ChangedMask bits.
 const (
 	ChangedBaud      uint32 = 0x0001
@@ -135,6 +158,20 @@ const (
 	SerialErrorBreak        uint32 = 0x0010
 )
 
+// SERIAL_EV_* bits, from ntddser.h. Passed as FireEventMask to fire the
+// corresponding WaitCommEvent notification alongside a latched error.
+const (
+	SerialEvRxChar  uint32 = 0x0001
+	SerialEvRxFlag  uint32 = 0x0002
+	SerialEvTxEmpty uint32 = 0x0004
+	SerialEvCts     uint32 = 0x0008
+	SerialEvDsr     uint32 = 0x0010
+	SerialEvRlsd    uint32 = 0x0020
+	SerialEvBreak   uint32 = 0x0040
+	SerialEvErr     uint32 = 0x0080
+	SerialEvRing    uint32 = 0x0100
+)
+
 // Protocol sync guard.
 //
 // These sizes come from the driver's C structs. If Go lays anything out
@@ -155,6 +192,8 @@ func init() {
 		{"VersionInfo", unsafe.Sizeof(VersionInfo{}), 12},
 		{"SignalState", unsafe.Sizeof(SignalState{}), 56},
 		{"SetSignalsRequest", unsafe.Sizeof(SetSignalsRequest{}), 8},
+		{"InjectErrorsRequest", unsafe.Sizeof(InjectErrorsRequest{}), 8},
+		{"SetDropPolicyRequest", unsafe.Sizeof(SetDropPolicyRequest{}), 4},
 	}
 	for _, e := range expected {
 		if e.got != e.want {

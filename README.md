@@ -17,14 +17,14 @@ binding is a self-contained, independently publishable package.
 |---------|----------|--------|-------------|
 | [`driver`](driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
 | [`node`](node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
-| [`rust`](rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops, byte passthrough and signal watching work; error injection and drop policy do not. |
-| [`python`](python/) | PyPI — `ghostcom` | Partial | Pure-ctypes binding + CLI. No compiled extension, so one universal wheel. |
-| [`go`](go/) | Go modules | Partial | Pure-Go binding + CLI. No cgo and no module dependencies. |
+| [`rust`](rust/) | crates.io — `ghostcom` | Complete | Pure-Rust crate + the `ghostcom` CLI. Full protocol coverage. |
+| [`python`](python/) | PyPI — `ghostcom` | Complete | Pure-ctypes binding + CLI. No compiled extension, so one universal wheel. |
+| [`go`](go/) | Go modules | Complete | Pure-Go binding + CLI. No cgo and no module dependencies. |
 
 Nothing has been published to any registry yet; "Shipped" above means
 "works from a source checkout". Publishing is blocked on driver signing.
 
-Planned but **not started** — no code exists for these: `src/csharp/`.
+Planned but **not started** — no code exists for these: `csharp/`.
 
 ### Where OS-specific code lives
 
@@ -82,7 +82,7 @@ Supporting directories:
                │ Duplex stream            │ Signal events
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  Language binding  (node, rust, …)                  │
+│  Language binding  (node, rust, python, go)                 │
 │  Overlapped I/O threads + runtime-native callbacks          │
 │                                                             │
 │  ┌───────────────────────────────────────────────────────┐  │
@@ -95,7 +95,7 @@ Supporting directories:
                │ ReadFile/WriteFile       │ DeviceIoControl
                ▼                          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  KMDF Kernel Driver  (driver)                           │
+│  KMDF Kernel Driver  (driver/windows)                       │
 │  \\.\GCOM<N>           ←──ring buffers──→  \\.\COM<N>       │
 │  (companion device)     (signal state)     (serial port)    │
 └──────────────────────────────────────────┬──────────────────┘
@@ -156,7 +156,7 @@ run `bun run scripts/build.ts help` for the full list.
 
 | Command | What it does |
 |---------|--------------|
-| `bun run build` | Build everything: driver, then node, then rust |
+| `bun run build` | Build everything: driver, then every binding |
 | `bun run build:driver` | Build + test-sign the KMDF driver (x64) |
 | `bun run build:driver -- -Platform ARM64` | Same, for ARM64 |
 | `bun run build:node` | Build the napi addon and compile TypeScript |

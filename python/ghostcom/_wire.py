@@ -130,6 +130,35 @@ class GcomSetSignals(ctypes.Structure):
     ]
 
 
+class GcomInjectErrors(ctypes.Structure):
+    """Payload for "inject RX errors".
+
+    ``error_mask`` is OR-ed ``SERIAL_ERROR_*`` bits; it is latched into
+    the port pair's pending-errors field and consumed by the COM side's
+    next ``ClearCommError`` / ``IOCTL_SERIAL_GET_COMMSTATUS``.
+
+    ``fire_event_mask`` is OR-ed ``SERIAL_EV_*`` bits to additionally
+    fire via ``WaitCommEvent``.
+    """
+
+    _fields_ = [
+        ("error_mask", u32),
+        ("fire_event_mask", u32),
+    ]
+
+
+class GcomSetDropPolicy(ctypes.Structure):
+    """Payload for "set RX drop policy".
+
+    ``max_rx_queued`` caps the companion-to-COM fill level; overflow is
+    dropped silently from the writer's perspective but latches
+    ``SERIAL_ERROR_QUEUEOVERRUN`` and fires ``SERIAL_EV_ERR`` for the
+    reader. 0 disables the policy (the default: blocking backpressure).
+    """
+
+    _fields_ = [("max_rx_queued", u32)]
+
+
 # ── ChangedMask bits ──────────────────────────────────────────
 
 GCOM_CHANGED_BAUD = 0x0001
@@ -178,6 +207,8 @@ _EXPECTED_SIZES = {
     GcomVersionInfo: 12,
     GcomSignalState: 56,
     GcomSetSignals: 8,
+    GcomInjectErrors: 8,
+    GcomSetDropPolicy: 4,
 }
 
 _mismatches = [
