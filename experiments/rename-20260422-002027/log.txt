@@ -1,0 +1,96 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20260422002027
+Username: NOOOK\camer
+RunAs User: NOOOK\camer
+Configuration Name: 
+Machine: NOOOK (Microsoft Windows NT 10.0.26200.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File scripts\experiment-rename.ps1
+Process ID: 27728
+PSVersion: 5.1.26100.8115
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.8115
+BuildVersion: 10.0.26100.8115
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+GhostCOM rename experiment (Experiment 0)
+=========================================
+Run directory : C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027
+Helper script : C:\Users\camer\git\Personal Projects\node-null\scripts\experiment-rename-helper.ts
+
+Preflight:
+  driver available (version: 0.1.0)
+  no existing GhostCOM port at COM54
+
+  ComDB currently claims: 3, 4, 5, 6, 7
+
+Step 1. Creating COM54...
+  created: portNumber=54, companionIndex=54
+
+Step 2. Capturing BEFORE state...
+[before] capturing state...
+  wrote C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027\before.json
+
+Step 3. Rename COM54 in Device Manager.
+
+  1. Open Device Manager  (devmgmt.msc)
+  2. Expand 'Ports (COM & LPT)'
+  3. Right-click 'GhostCOM Virtual Serial Port (COM54)' -> Properties
+  4. Port Settings tab -> Advanced...
+  5. Change 'COM Port Number' -> pick a number NOT in the ComDB list above,
+     and not in any 'in use' entry the dropdown shows
+  6. OK, OK
+
+  While you're there, for Q4: also try picking a number the
+  dropdown marks 'in use' by another driver, and note what
+  msports does (refuses in UI / warns / allows).
+
+
+
+Step 4. Capturing AFTER state...
+[after] capturing state...
+  wrote C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027\after.json
+  wrote C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027\pnp-events.json (PnP events since experiment start: 0)
+
+Step 5. Diffing...
+  wrote C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027\diff.txt
+
+========== HEADLINE ==========
+
+InternalId used       : 54
+PortName before       :
+PortName after        :
+
+Q1  Did msports rewrite our SERIALCOMM entry?
+    SERIALCOMM['\Device\GCOMSerial54'] before: COM54
+    SERIALCOMM['\Device\GCOMSerial54'] after :
+    -> CHANGED. Plan prediction (msports does NOT rewrite) was WRONG.
+
+Q2  Did \DosDevices\COM<new> get created for our device?
+    (could not parse new COM number from PortName; inspect diff.txt)
+
+Q3  PnP events fired during rename: 0
+    (see pnp-events.json and the setupapi.dev.log delta in diff.txt)
+
+Q4  If you tried a rename-to-claimed-number, check your shell scrollback
+    for the msports UI response -- that's the answer.
+
+Artifacts: C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-002027
+  - before.json / after.json : raw snapshots
+  - diff.txt                 : section-by-section diff
+  - pnp-events.json          : Kernel-PnP + UserPnp events since start
+  - log.txt                  : this transcript
+
+Destroying port (companionIndex=54)...
+PS>TerminatingError(bun.exe): "The running command stopped because the preference variable "ErrorActionPreference" or common parameter is set to Stop: {"error":"DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)","stack":"Error: DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)\n    at destroyPort (unknown)\n    at nativeDestroyPort (C:\\Users\\camer\\git\\Personal Projects\\node-null\\src\\control.ts:81:16)\n    at C:\\Users\\camer\\git\\Personal Projects\\node-null\\scripts\\experiment-rename-helper.ts:60:7\n    at moduleEvaluation (native:1:11)\n    at moduleEvaluation (native:1:11)\n    at loadAndEvaluateModule (native:2)"}"
+PS>TerminatingError(bun.exe): "The running command stopped because the preference variable "ErrorActionPreference" or common parameter is set to Stop: {"error":"DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)","stack":"Error: DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)\n    at destroyPort (unknown)\n    at nativeDestroyPort (C:\\Users\\camer\\git\\Personal Projects\\node-null\\src\\control.ts:81:16)\n    at C:\\Users\\camer\\git\\Personal Projects\\node-null\\scripts\\experiment-rename-helper.ts:60:7\n    at moduleEvaluation (native:1:11)\n    at moduleEvaluation (native:1:11)\n    at loadAndEvaluateModule (native:2)"}"
+  destroy failed: {"error":"DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)","stack":"Error: DeviceIoControl: Element not found. (0x80070490) (HRESULT 0x80070490)\n    at destroyPort (unknown)\n    at nativeDestroyPort (C:\\Users\\camer\\git\\Personal Projects\\node-null\\src\\control.ts:81:16)\n    at C:\\Users\\camer\\git\\Personal Projects\\node-null\\scripts\\experiment-rename-helper.ts:60:7\n    at moduleEvaluation (native:1:11)\n    at moduleEvaluation (native:1:11)\n    at loadAndEvaluateModule (native:2)"}
+  Clean up manually with:
+    bun run scripts/check-zombies.ts --clean
+**********************
+Windows PowerShell transcript end
+End time: 20260422002242
+**********************

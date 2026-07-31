@@ -1219,3 +1219,101 @@ aside and confirming both resolvers land on
 quotes separately from the slash-joined form.**
 
 ---
+
+## 2026-07-31 — Experiment 0 unblocked: the COM54 PDO was *started-failed*, not missing
+
+Context: `plans/com-number-decoupling-progress.md`, Experiment 0 (what
+does msports do to our artifacts when a user renames a port in Device
+Manager). The first run on 2026-04-22 was written off as "PnP never
+created the PDO". **That diagnosis was wrong**, and re-reading the run's
+own artifacts proves it.
+
+### What `experiments/rename-20260422-002027/before.json` actually shows
+
+```
+instanceId   : GCOM\COMPORT\1&431A56F&0&54
+status       : Error            <-- present, but failed to start
+class        : null             <-- class installer never ran
+friendlyName : null             <-- ditto
+devParams    : { PortName: "COM54" }   <-- our driver's hook DID fire
+```
+
+SERIALCOMM in the same snapshot held `\Device\GCOMSerial54 = "COM54"`.
+
+So the devnode existed, our QUERY_ID preprocess hook fired, and
+`PortName` was written. What did *not* happen was the device **starting**
+and the Ports class installer running — hence no FriendlyName, no
+`Ports` class, no Port Settings tab, and therefore nothing the operator
+could rename. By the AFTER snapshot the devnode had dropped to
+`Unknown` (non-present) and the SERIALCOMM entry was gone.
+
+**The lesson: `Status=Error` is not `not found`.** The readiness poll
+that was added after that run only tested "does PortName exist", which
+the failing case *passed*. It now also requires `Status -eq "OK"`.
+
+### The instance ID is PnP-composed, not what the driver assigns
+
+`driver/windows/src/driver.c:357` assigns the bare port number as the
+instance ID (`RtlStringCbPrintfW(instBuf, ..., L"%lu", portNumber)`).
+PnP does **not** use that verbatim — it composes a bus-relative devnode
+name:
+
+```
+GCOM\COMPORT\1&431A56F&1&90
+             ^^^^^^^^^ ^ ^^
+             parent    | port number (what the driver assigned)
+             hash      driver-install generation, increments per reinstall
+```
+
+`experiment-rename.ps1` was probing `InstanceId -eq "GCOM\COMPORT\54"`,
+which can never match. It now suffix-matches `GCOM\COMPORT\*&<N>` and
+filters to `-PresentOnly` — necessary because phantoms from *earlier
+install generations* share the `&<N>` suffix and would otherwise match.
+There are currently 24 such phantoms on this machine.
+
+**Design consequence for the parent plan.** The mirroring architecture
+wants a `CmRegisterCallbackEx` filter on this devnode's `Device
+Parameters` key. The driver cannot compose that registry path from the
+port number alone. Get the key from KMDF instead —
+`WdfDeviceOpenRegistryKey(device, PLUGPLAY_REGKEY_DEVICE, ...)` hands
+back exactly that key without path construction; `ZwQueryKey` with
+`KeyNameInformation` then yields the canonical name to compare against
+in the callback.
+
+### Two tooling breakages, both silent
+
+1. `scripts/experiment-rename-helper.ts` imported
+   `../src/node/ts/control.js` — dead since the `src/` hoist (9292264).
+   The file is **untracked**, so the repo-wide path sweep at hoist time
+   never rewrote it. *A grep-and-rewrite refactor only covers what git
+   knows about; untracked work-in-progress silently rots.* This is a
+   sibling of the quoted-path-segment gotcha in the entry above.
+2. The instance-ID mismatch described above.
+
+Either one alone would have failed the re-run in a way that looked like
+a fresh driver bug.
+
+### Current verified state (no reboot needed)
+
+`bun run scripts/experiment-rename-helper.ts create 90` →
+
+```
+Status             : OK
+Class              : Ports
+FriendlyName       : GhostCOM Virtual Serial Port (COM90)
+InstanceId         : GCOM\COMPORT\1&431A56F&1&90
+Problem            : CM_PROB_NONE
+Device Parameters  : PortName = COM90
+SERIALCOMM         : \Device\GCOMSerial90 = COM90
+Enum key           : ClassGUID {4d36e978-...} (Ports), Service (none)
+```
+
+Destroy is clean; `list` returns `[]`. Enumeration is healthy, so
+Experiment 0's premise now holds.
+
+**Attribution caveat:** a prior session reported running a clean
+`uninstall:driver` / `install:driver` cycle before this. That is the
+most likely cause of the recovery (stale-driver-state, hypothesis 1),
+but it was not independently re-verified here — the observed difference
+is only that the old devnodes carried `class: null` while today's carry
+`Ports`.

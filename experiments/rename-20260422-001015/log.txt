@@ -1,0 +1,44 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20260422001015
+Username: NOOOK\camer
+RunAs User: NOOOK\camer
+Configuration Name: 
+Machine: NOOOK (Microsoft Windows NT 10.0.26200.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File scripts\experiment-rename.ps1
+Process ID: 11452
+PSVersion: 5.1.26100.8115
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.8115
+BuildVersion: 10.0.26100.8115
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+GhostCOM rename experiment (Experiment 0)
+=========================================
+Run directory : C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260422-001015
+Helper script : C:\Users\camer\git\Personal Projects\node-null\scripts\experiment-rename-helper.ts
+
+Preflight:
+  driver available (version: 0.1.0)
+  no existing GhostCOM port at COM54
+
+  ComDB currently claims: 3, 4, 5, 6, 7
+
+Step 1. Creating COM54...
+  created: portNumber=54, companionIndex=54
+
+Step 2. Capturing BEFORE state...
+[before] capturing state...
+PS>TerminatingError(): "Exception calling "Resolve" with "1" argument(s): "Index and length must refer to a location within the string.
+Parameter name: length""
+>> TerminatingError(): "Exception calling "Resolve" with "1" argument(s): "Index and length must refer to a location within the string.
+Parameter name: length""
+Destroying port (companionIndex=54)...
+  destroyed.
+**********************
+Windows PowerShell transcript end
+End time: 20260422001017
+**********************

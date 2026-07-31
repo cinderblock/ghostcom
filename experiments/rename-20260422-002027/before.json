@@ -1,0 +1,226 @@
+﻿{
+    "label":  "before",
+    "timestamp":  "2026-04-22T00:20:28.3400401-07:00",
+    "serialComm":  {
+                       "\\Device\\VCP0":  "COM3",
+                       "\\Device\\Serial2":  "COM7",
+                       "\\Device\\GCOMSerial6":  "COM6",
+                       "\\Device\\GCOMSerial54":  "COM54"
+                   },
+    "comDb":  {
+                  "bytesHex":  "7C00000000000000000000000000000000000000000000000000000000000000",
+                  "claimed":  [
+                                  3,
+                                  4,
+                                  5,
+                                  6,
+                                  7
+                              ]
+              },
+    "gcomPdoInstances":  [
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00260\u00261",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM1"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00260\u00262",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM2"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00261\u00261",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM1"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00261\u00262",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM2"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00261\u00264",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM4"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00260\u002610",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM10"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00261\u002610",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM10"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u00261",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM1"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u00262",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM2"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u00264",
+                                 "friendlyName":  null,
+                                 "status":  "Error",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM4"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u00265",
+                                 "friendlyName":  null,
+                                 "status":  "Error",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM5"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u00266",
+                                 "friendlyName":  null,
+                                 "status":  "Error",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM6"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u002610",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM10"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u002612",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM12"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u002654",
+                                 "friendlyName":  null,
+                                 "status":  "Error",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM54"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u002636444BD7\u00262\u002610",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM10"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u0026222",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM222"
+                                               }
+                             },
+                             {
+                                 "instanceId":  "GCOM\\COMPORT\\1\u0026431A56F\u00260\u0026250",
+                                 "friendlyName":  null,
+                                 "status":  "Unknown",
+                                 "class":  null,
+                                 "devParams":  {
+                                                   "PortName":  "COM250"
+                                               }
+                             }
+                         ],
+    "dosSymlinks":  {
+                        "COM2":  [
+                                     "\\Device\\GCOMSerial2"
+                                 ],
+                        "COM3":  [
+                                     "\\Device\\VCP0"
+                                 ],
+                        "COM6":  [
+                                     "\\Device\\GCOMSerial6"
+                                 ],
+                        "COM7":  [
+                                     "\\Device\\Serial2"
+                                 ],
+                        "COM54":  [
+                                      "\\Device\\GCOMSerial54"
+                                  ],
+                        "GCOM6":  [
+                                      "\\Device\\GCOM6"
+                                  ],
+                        "GCOM54":  [
+                                       "\\Device\\GCOM54"
+                                   ]
+                    },
+    "driverListPorts":  [
+                            {
+                                "portNumber":  6,
+                                "companionIndex":  6,
+                                "comSideOpen":  false,
+                                "companionSideOpen":  true
+                            },
+                            {
+                                "portNumber":  54,
+                                "companionIndex":  54,
+                                "comSideOpen":  false,
+                                "companionSideOpen":  false
+                            }
+                        ],
+    "setupApiLog":  {
+                        "available":  true,
+                        "length":  1325761,
+                        "tail":  ""
+                    }
+}
