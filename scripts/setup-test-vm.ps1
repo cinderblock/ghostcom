@@ -104,7 +104,10 @@ Write-Host "     shutdown /r /t 0"
 Write-Host "5. After reboot, copy driver package into VM and install"
 Write-Host ""
 Write-Host "To share the driver folder with the VM after Windows is installed:"
-Write-Host "  Copy-VMFile '$VMName' -SourcePath 'C:\Users\camer\git\Personal Projects\node-null\src\driver\x64\Release' -DestinationPath 'C:\DriverPackage' -CreateFullPath -FileSource Host"
+# Derived from $PSScriptRoot rather than hardcoded, so renaming or
+# relocating the checkout cannot leave this printing a dead path.
+$driverRelease = Join-Path (Split-Path -Parent $PSScriptRoot) "src\driver\x64\Release"
+Write-Host "  Copy-VMFile '$VMName' -SourcePath '$driverRelease' -DestinationPath 'C:\DriverPackage' -CreateFullPath -FileSource Host"
 Write-Host ""
 Write-Host "Starting VM now..."
 Start-VM -Name $VMName

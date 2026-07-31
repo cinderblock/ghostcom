@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Builds, signs, and copies the driver package into the Hyper-V VM,
-    then installs it. Also installs Bun and the node-null package
+    then installs it. Also installs Bun and the ghostcom package
     for end-to-end testing.
 
 .PARAMETER VMName
