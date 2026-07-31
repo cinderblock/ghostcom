@@ -172,7 +172,7 @@ had stashes. The salvaged patches were verified to reverse cleanly against the
 trees they came from, and the bundle verified complete.
 
 **Gotcha:** the GhostCOM patch is against the **pre-monorepo layout**
-(`driver/…`, `tests/…`). Host master restructured to `src/driver/…` in `1f2486d`,
+(`driver/…`, `tests/…`). Host master restructured to `driver/…` in `1f2486d`,
 so the patch will not apply as-is. Verbatim file copies were saved as a fallback.
 
 **Also noted:** the host clone `C:\Users\camer\git\Personal Projects\ThisIsFine`
@@ -219,7 +219,7 @@ Outcome (see "GhostCOM implementation" below):
 Tested in a throwaway worktree (`git worktree add`), not the shared tree; the
 worktree and its branch have been removed. **The node-null shared working tree
 was never modified** — another Claude thread is actively working in it (rust CLI
-work under `src/rust/`). A safety snapshot was stored first:
+work under `rust/`). A safety snapshot was stored first:
 `git stash list` → `stash@{0}: pre-vhdx-salvage-apply safety snapshot`.
 
 ## DONE — VHDXs deleted 2026-07-30
@@ -238,9 +238,47 @@ Removed:
 - `C:\HyperV\` (99.13 GiB), `C:\HyperV-Export\` (126.51 GiB),
   `C:\HyperV-Staging\` (120.45 GiB)
 
-**Deliberately kept:** `\\uberfall.tsl\TWILL\HyperV-Export\` (~138 GiB) —
-verified intact after the deletion. It is off-machine, costs no local space, and
-is now the only remaining full-disk copy of those VM states.
+**Initially kept:** `\\uberfall.tsl\TWILL\HyperV-Export\` (~140 GiB) —
+off-machine, cost no local space. **Subsequently deleted too — see below.**
+
+## Share copies deleted too (2026-07-31) — 139.90 GiB
+
+`\\uberfall.tsl\TWILL\HyperV-Export\GhostCOM-Test\` (69.15 GiB) and
+`ThisIsFine-Test\` (70.74 GiB) removed. **No VM images of these two remain
+anywhere.**
+
+Before deleting, both disks were mounted read-only one last time to sweep
+**non-repo** content — the check that had never been done, and the last chance
+to do it. Findings:
+
+- Guest user profiles held nothing: empty Documents, empty Downloads (bar a
+  re-downloadable T3-Code installer), a few `.lnk` shortcuts on Desktop.
+- `E:\GhostCOM\` was tooling (`devcon.exe`, `vc_redist.x64.exe`,
+  `device-manager-pp*.exe`) plus a **`test\` scratch dir of hand-written
+  `bun init` scripts** (`bidi-test.js`, `e2e-test.js`, `e2e.js`, `test.js`)
+  that were never in the repo. Salvaged.
+- `E:\ThisIsFine\` was just built binaries.
+- `E:\temp_wfp.xml` — a 1.2 MB `netsh wfp show state` dump from 2026-04-19,
+  i.e. a snapshot of live WFP filter state taken during the ICMP work.
+  Salvaged; potentially useful reference for that feature.
+
+Salvaged to `ghostcom-vm-salvage/share-scratch/` — 17 files, ~1.3 MB.
+
+### The sweep earned its keep
+
+`\\uberfall.tsl\TWILL\HyperV-Export\` also contains **loose scripts and logs
+that are not VM images** and were deliberately **left in place**:
+
+```
+engr17-discovery.ps1 / .log     noook-import.ps1
+engr17-import.ps1 / .log        noook-safe-start.ps1 / .log
+engr17-smb-vhd-test.ps1         noook-set-system-smb-cred.ps1
+                                noook-smb-import.ps1 / .log
+```
+
+Hand-written work on importing VMs over SMB across `engr17` and `noook`,
+~115 KB total. A naive `Remove-Item` on the whole `HyperV-Export` directory
+would have destroyed them. Only the two VM subdirectories were removed.
 
 ### Gotcha: PowerShell's guard blocks `Remove-Item` on root-level `C:\` paths
 
@@ -271,7 +309,7 @@ All branches/tags are **local only** — not pushed.
 
 ## GhostCOM implementation (2026-07-30, v0.49.2.0)
 
-`src/driver/src/control.c` — `GcomHandleDestroyPort` completes with
+`driver/src/control.c` — `GcomHandleDestroyPort` completes with
 `STATUS_SUCCESS` instead of `STATUS_NOT_FOUND` when the companion index isn't in
 the port table. Full rationale in the new ATTEMPTS.md entry.
 
