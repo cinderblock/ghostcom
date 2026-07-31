@@ -1040,3 +1040,89 @@ Converging the addon onto it (`ghostcom = { path = "../../rust" }`)
 removes the `wire.rs` duplication and is the next step there.
 
 ---
+
+## 2026-07-30 — Idempotent `IOCTL_GCOM_DESTROY_PORT` (v0.49.2.0)
+
+### Context
+Two Hyper-V test VMs (`GhostCOM-Test`, `ThisIsFine-Test`) were being
+deleted to reclaim ~343 GiB. Before deleting, their disks were mounted
+read-only and `C:\GhostCOM-src` was found to have 7 files of uncommitted
+driver work (driver v0.48.6.0) that existed nowhere else. That state is
+archived on branch `archive/vm-ghostcom-uncommitted`, tagged
+`vm/ghostcom-test-head`.
+
+That VM work was an **earlier, parallel implementation** of the
+auto-destroy feature master later built differently. It was not merged.
+Only the one genuinely-missing, genuinely-applicable idea was ported.
+
+### Change
+`control.c:GcomHandleDestroyPort` now completes with `STATUS_SUCCESS`
+instead of `STATUS_NOT_FOUND` when the companion index is not in the
+port table.
+
+Rationale: this is the documented "Race A" outcome from the 2026-04-21
+entry above. A deferred-destroy work item scheduled by the companion's
+`EvtFileClose` races the explicit IOCTL; whichever wins `PortTableLock`
+removes the table entry, and the loser finds an empty slot. That is the
+*common* ordering for the `robustness.test.ts` pattern
+(`port.close()` → `destroyPort(companionIndex)`), which is why those
+tests saw `STATUS_NOT_FOUND` rather than a crash. The caller's
+post-condition ("no such port exists") holds either way, so failing is
+wrong.
+
+Trade-off accepted: a never-allocated index also returns success.
+`CompanionIndex` is just the port number now (`NextCompanionIndex` is
+vestigial — see `portpair.c:203`), so there is no cheap way to
+distinguish "already reaped" from "never existed". No caller depended
+on the old code: every `destroyPort` call site in `src/node/tests`
+and `src/rust` either ignores errors or expects success.
+
+### Rejected: the VM's `CompanionWasOpened` sticky flag
+The VM added a sticky "companion has been claimed" flag to gate
+auto-destroy, so a transient COM-only open (e.g. a port scanner) could
+not reap a pair whose companion side was never opened.
+
+**Not applicable to master's design, so not ported.** On master,
+auto-destroy is triggered *only* from the companion close path —
+`GcomScheduleDeferredDestroy` has exactly one caller,
+`companion.c:110` inside `GcomCompEvtFileClose`, and that only runs for
+a handle that won the `CompanionSideOpen` CAS in `GcomCompEvtFileCreate`.
+`GcomComEvtFileClose` does not schedule anything. So a COM-only
+open/close cannot trigger auto-destroy at all, and the flag would be
+provably always-1 at every check site — dead code.
+
+The VM's design differed: it scheduled auto-destroy from *both* close
+paths when the pair went idle, which is precisely what creates the
+hazard the flag guards. If master ever moves to last-side-closed
+auto-destroy, port the flag at the same time.
+
+### Build
+Compiles clean (only the usual WDK `C4324` padding warnings from
+`wdfrequest.h`). **Test-signed** with `GhostCOMTestCert` and catalog
+generated — that is dev/test-mode signing so the driver can be loaded
+locally under `testsigning on`. It is not, and will not become, a
+release-signing path: release artifacts are to be signed in CI with
+net-delivered keys, and those keys have not been purchased yet.
+
+**Hit the known Bun-spawn signing bug** (already recorded in
+`plans/monorepo-restructure.md` "Gotchas hit" and its open question 1 —
+not a new discovery): `bun run build:driver` fails at the signing step
+with `Cannot find drive. A drive with the name 'Cert' does not exist.`
+
+New detail from this session narrowing it down: the `Cert:` PSDrive
+resolves fine in pwsh 7 *and* in Windows PowerShell 5.1 invoked
+directly, including via `-ExecutionPolicy Bypass -File`; and both test
+certs (`GhostCOMTestCert`, `NodeNullTest`) are present in
+`Cert:\CurrentUser\My`. So it is neither a missing cert nor an
+ExecutionPolicy issue — only the **bun-spawned** child loses the
+certificate provider. Root cause still not investigated.
+
+Workaround: `powershell -ExecutionPolicy Bypass -File scripts\build-driver.ps1`.
+
+### Verification
+**Not yet run against a loaded driver.** The change compiles and signs;
+it has not been installed or exercised by the test suite. Expected
+effect: the `robustness.test.ts` failures attributed to
+`STATUS_NOT_FOUND` in the 2026-04-21 entry should clear.
+
+---

@@ -228,7 +228,29 @@ GcomHandleDestroyPort(
     WdfWaitLockRelease(DevCtx->PortTableLock);
 
     if (!portPair) {
-        WdfRequestComplete(Request, STATUS_NOT_FOUND);
+        /*
+         * Destroy is idempotent.  The port can legitimately be gone
+         * already: a deferred-destroy work item scheduled by the
+         * companion's EvtFileClose races this IOCTL for the same pair,
+         * and whichever wins PortTableLock removes the table entry —
+         * the loser then finds an empty slot.  That ordering is the
+         * common outcome of the robustness.test.ts pattern
+         * (port.close() → destroyPort(companionIndex)); see ATTEMPTS.md
+         * 2026-04-21 "Race A".
+         *
+         * The caller's post-condition ("no such port exists") holds
+         * either way, so report success rather than failing a perfectly
+         * ordinary teardown.  A never-allocated index also returns
+         * success — the companion index is just the port number now
+         * (NextCompanionIndex is vestigial), so there is no cheap way to
+         * tell "already reaped" from "never existed", and the
+         * post-condition holds for both.
+         */
+        TraceEvents(0, 0,
+                    "DestroyPort: companion index %lu not present "
+                    "(already reaped or never existed) — treating as success",
+                    input->CompanionIndex);
+        WdfRequestComplete(Request, STATUS_SUCCESS);
         return;
     }
 
