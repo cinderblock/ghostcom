@@ -26,8 +26,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/cinderblock/node-null"
-Repository = "https://github.com/cinderblock/node-null"
+Homepage = "https://github.com/cinderblock/ghostcom"
+Repository = "https://github.com/cinderblock/ghostcom"
 
 [project.scripts]
 ghostcom = "ghostcom.__main__:main"

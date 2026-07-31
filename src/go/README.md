@@ -12,7 +12,7 @@ serial devices, while your Go code drives the other end.
 > load without `bcdedit /set testsigning on`.
 
 ```bash
-go get github.com/cinderblock/node-null/src/go
+go get github.com/cinderblock/ghostcom/src/go
 ```
 
 > The import path carries `src/go` because Go derives module paths from
@@ -77,7 +77,7 @@ port.SetSignals(true, true)
 ## Command line
 
 ```bash
-go install github.com/cinderblock/node-null/src/go/cmd/ghostcom@latest
+go install github.com/cinderblock/ghostcom/src/go/cmd/ghostcom@latest
 ```
 
 Mirrors the Rust and Python CLIs exactly — same subcommands, same flags,

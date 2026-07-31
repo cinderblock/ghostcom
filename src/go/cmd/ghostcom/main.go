@@ -27,7 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	ghostcom "github.com/cinderblock/node-null/src/go"
+	ghostcom "github.com/cinderblock/ghostcom/src/go"
 )
 
 const (
