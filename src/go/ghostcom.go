@@ -1,0 +1,342 @@
+// Package ghostcom creates virtual COM ports on Windows, backed by the
+// GhostCOM KMDF kernel driver.
+//
+// Create fake serial ports that appear as real COM ports to the
+// operating system. External applications open and use them as if they
+// were physical serial devices, while your code drives the other end.
+//
+// This is a pure-Go binding: no cgo, and no module dependencies. The
+// driver is the only architecture-specific piece, so the package
+// cross-compiles anywhere and ARM64 comes free.
+//
+//	control, err := ghostcom.OpenControl()
+//	info, err := control.CreatePort(10)      // 0 auto-assigns
+//	port, err := ghostcom.OpenPort(info.CompanionIndex, info.PortNumber)
+//	writer, err := port.Writer()
+//	writer.Write([]byte("hello"))
+//
+// GhostCOM is Windows-only today; every operation returns
+// ErrUnsupportedPlatform elsewhere. See
+// plans/linux-macos-implementation.md.
+package ghostcom
+
+import (
+	"errors"
+	"fmt"
+	"unsafe"
+)
+
+// ErrUnsupportedPlatform is returned by every operation on a platform
+// with no GhostCOM driver.
+var ErrUnsupportedPlatform = errors.New(
+	"ghostcom: only implemented for Windows; this build has no driver backend")
+
+// Control is an open connection to the driver's control device.
+type Control struct {
+	dev *device
+}
+
+// OpenControl opens the driver's control device.
+//
+// Fails if the driver is not installed, or if another process currently
+// holds the control device open.
+func OpenControl() (*Control, error) {
+	d, err := openControl()
+	if err != nil {
+		return nil, err
+	}
+	return &Control{dev: d}, nil
+}
+
+// IsDriverAvailable reports whether the control device can be opened.
+func IsDriverAvailable() bool {
+	c, err := OpenControl()
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// Version queries the driver's version and protocol information.
+func (c *Control) Version() (VersionInfo, error) {
+	var v VersionInfo
+	size := int(unsafe.Sizeof(v))
+	raw, err := c.dev.ioctl(IoctlGetVersion, nil, size)
+	if err != nil {
+		return v, err
+	}
+	if len(raw) < size {
+		return v, fmt.Errorf("ghostcom: short version response: %d bytes, expected %d", len(raw), size)
+	}
+	if err := fromBytes(raw, &v); err != nil {
+		return v, err
+	}
+	return v, nil
+}
+
+// CheckProtocol verifies the driver speaks a protocol major version this
+// binding understands.
+//
+// Major versions are incompatible by definition, so call this once after
+// opening rather than discovering a layout mismatch later as garbled
+// fields.
+func (c *Control) CheckProtocol() (VersionInfo, error) {
+	v, err := c.Version()
+	if err != nil {
+		return v, err
+	}
+	if v.ProtocolMajor != ProtocolVersionMajor {
+		return v, fmt.Errorf(
+			"ghostcom: protocol mismatch: driver speaks v%d, this binding expects v%d",
+			v.ProtocolMajor, ProtocolVersionMajor)
+	}
+	return v, nil
+}
+
+// ListPorts lists every virtual port the driver currently has.
+func (c *Control) ListPorts() ([]PortInfo, error) {
+	headerSize := int(unsafe.Sizeof(ListPortsHeader{}))
+	entrySize := int(unsafe.Sizeof(PortInfo{}))
+
+	raw, err := c.dev.ioctl(IoctlListPorts, nil, headerSize+MaxPorts*entrySize)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < headerSize {
+		// An empty table returns an empty payload rather than an error.
+		return nil, nil
+	}
+
+	var header ListPortsHeader
+	if err := fromBytes(raw, &header); err != nil {
+		return nil, err
+	}
+
+	// Trust the smaller of what the header claims and what actually
+	// arrived; a malformed count must not read past the buffer.
+	byBytes := (len(raw) - headerSize) / entrySize
+	count := int(header.Count)
+	if count > byBytes {
+		count = byBytes
+	}
+	if count > MaxPorts {
+		count = MaxPorts
+	}
+
+	ports := make([]PortInfo, 0, count)
+	for i := 0; i < count; i++ {
+		start := headerSize + i*entrySize
+		var p PortInfo
+		if err := fromBytes(raw[start:start+entrySize], &p); err != nil {
+			return nil, err
+		}
+		ports = append(ports, p)
+	}
+	return ports, nil
+}
+
+// CreatePort creates a virtual COM port. A portNumber of 0 asks the
+// driver to auto-assign the lowest free number.
+func (c *Control) CreatePort(portNumber uint32) (CreatePortResponse, error) {
+	var resp CreatePortResponse
+	req := CreatePortRequest{PortNumber: portNumber}
+
+	size := int(unsafe.Sizeof(resp))
+	raw, err := c.dev.ioctl(IoctlCreatePort, asBytes(&req), size)
+	if err != nil {
+		return resp, err
+	}
+	if len(raw) < size {
+		return resp, fmt.Errorf("ghostcom: short create-port response: %d bytes, expected %d", len(raw), size)
+	}
+	if err := fromBytes(raw, &resp); err != nil {
+		return resp, err
+	}
+	return resp, nil
+}
+
+// DestroyPort destroys a virtual COM port by its companion index.
+//
+// Newer drivers treat this as idempotent and succeed for an index that
+// is already gone; older ones report "element not found".
+func (c *Control) DestroyPort(companionIndex uint32) error {
+	req := DestroyPortRequest{CompanionIndex: companionIndex}
+	_, err := c.dev.ioctl(IoctlDestroyPort, asBytes(&req), 0)
+	return err
+}
+
+// Close closes the control device.
+func (c *Control) Close() error { return c.dev.close() }
+
+// ── companion device ──────────────────────────────────────────
+
+// Port is an open companion device for one virtual port.
+//
+// The companion is the end you hold: bytes written here surface at
+// \\.\COM<N> for whatever external application has it open, and bytes
+// that application writes arrive here.
+type Port struct {
+	dev            *device
+	PortNumber     uint32
+	CompanionIndex uint32
+}
+
+// OpenPort opens the companion device for companionIndex.
+//
+// portNumber is carried purely so callers can report it; the driver
+// identifies the device by companion index. Pass 0 if unknown.
+func OpenPort(companionIndex, portNumber uint32) (*Port, error) {
+	d, err := openCompanion(companionIndex)
+	if err != nil {
+		return nil, err
+	}
+	return &Port{dev: d, CompanionIndex: companionIndex, PortNumber: portNumber}, nil
+}
+
+// Reader is the reading half of a Port. Each half owns its own I/O
+// context, which is what makes concurrent read and write on one handle
+// safe.
+type Reader struct {
+	dev *device
+	ov  *overlapped
+}
+
+// Writer is the writing half of a Port.
+type Writer struct {
+	dev *device
+	ov  *overlapped
+}
+
+// SignalWatcher blocks until the COM side changes something.
+type SignalWatcher struct {
+	dev *device
+	ov  *overlapped
+}
+
+// Reader takes a reading half.
+func (p *Port) Reader() (*Reader, error) {
+	o, err := newOverlapped()
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{dev: p.dev, ov: o}, nil
+}
+
+// Writer takes a writing half.
+func (p *Port) Writer() (*Writer, error) {
+	o, err := newOverlapped()
+	if err != nil {
+		return nil, err
+	}
+	return &Writer{dev: p.dev, ov: o}, nil
+}
+
+// Watcher takes a signal watcher.
+func (p *Port) Watcher() (*SignalWatcher, error) {
+	o, err := newOverlapped()
+	if err != nil {
+		return nil, err
+	}
+	return &SignalWatcher{dev: p.dev, ov: o}, nil
+}
+
+// Read blocks until bytes arrive from the COM side.
+//
+// A count of 0 means end-of-stream, which is also what a cancelled read
+// reports — shutdown and genuine EOF look the same, which is usually
+// what callers want.
+func (r *Reader) Read(buf []byte) (int, error) { return r.dev.read(r.ov, buf) }
+
+// Close releases the reader's I/O context.
+func (r *Reader) Close() { r.ov.close() }
+
+// Write writes the whole buffer to the COM side.
+func (w *Writer) Write(data []byte) error { return w.dev.writeAll(w.ov, data) }
+
+// Close releases the writer's I/O context.
+func (w *Writer) Close() { w.ov.close() }
+
+// Wait waits for the next signal change.
+//
+// A nil state with a nil error means the wait was cancelled — the normal
+// shutdown path — so callers can end their loop without treating
+// teardown as an error.
+func (s *SignalWatcher) Wait() (*SignalState, error) {
+	size := int(unsafe.Sizeof(SignalState{}))
+	raw, err := s.dev.ioctlOverlapped(s.ov, IoctlWaitSignalChange, nil, size)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, nil // cancelled
+	}
+	if len(raw) < size {
+		return nil, fmt.Errorf("ghostcom: short signal-change response: %d bytes, expected %d", len(raw), size)
+	}
+	var state SignalState
+	if err := fromBytes(raw, &state); err != nil {
+		return nil, err
+	}
+	return &state, nil
+}
+
+// Close releases the watcher's I/O context.
+func (s *SignalWatcher) Close() { s.ov.close() }
+
+// Signals reads the current serial signal state.
+func (p *Port) Signals() (SignalState, error) {
+	var state SignalState
+	o, err := newOverlapped()
+	if err != nil {
+		return state, err
+	}
+	defer o.close()
+
+	size := int(unsafe.Sizeof(state))
+	raw, err := p.dev.ioctlOverlapped(o, IoctlGetSignals, nil, size)
+	if err != nil {
+		return state, err
+	}
+	if len(raw) < size {
+		return state, fmt.Errorf("ghostcom: short get-signals response: %d bytes, expected %d", len(raw), size)
+	}
+	err = fromBytes(raw, &state)
+	return state, err
+}
+
+// SetSignals sets the companion-side output signals.
+//
+// Null-modem crossover applies: DTR set here appears as DSR + DCD on the
+// COM side, RTS appears as CTS.
+func (p *Port) SetSignals(dtr, rts bool) error {
+	o, err := newOverlapped()
+	if err != nil {
+		return err
+	}
+	defer o.close()
+
+	req := SetSignalsRequest{}
+	if dtr {
+		req.DtrState = 1
+	}
+	if rts {
+		req.RtsState = 1
+	}
+	_, err = p.dev.ioctlOverlapped(o, IoctlSetSignals, asBytes(&req), 0)
+	return err
+}
+
+// CancelIO cancels in-flight I/O on this device.
+//
+// A reader blocked in Read waits indefinitely for bytes that may never
+// come. Call this during shutdown — but note it races a reader that has
+// not yet issued its read, so pair it with a stop flag and repeat until
+// the reader actually stops.
+func (p *Port) CancelIO() { p.dev.cancelIO() }
+
+// Close closes the companion device.
+//
+// The driver releases the port when its companion handle closes, so the
+// port does not outlive this.
+func (p *Port) Close() error { return p.dev.close() }

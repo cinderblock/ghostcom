@@ -89,3 +89,9 @@ src/python/*.egg-info/
 src/python/**/__pycache__/
 src/python/ghostcom/driver/
 src/python/LICENSE
+
+# ── Build output: Go binding (src/go) ─────────────────────────
+src/go/ghostcom.exe
+src/go/ghostcom
+src/go/driver/
+src/go/LICENSE
