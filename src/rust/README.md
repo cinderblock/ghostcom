@@ -3,7 +3,7 @@
 Virtual COM port creation for Windows, backed by the GhostCOM KMDF
 kernel driver.
 
-## Status: control ops and the data path work; signals still to come
+## Status: control, data, and signals all work
 
 Implemented and verified against a running driver:
 
@@ -16,12 +16,13 @@ Implemented and verified against a running driver:
 
 - [`Port`] — open a port's companion device and read/write bytes,
   with separate reader and writer halves for concurrent use
+- [`SignalWatcher`] — block until the COM side changes baud, parity,
+  DTR/RTS, flow control, or opens/closes the port; plus reading a
+  snapshot and setting companion-side DTR/RTS
 
-**Not implemented yet**: watching signal changes (baud, DTR/RTS, flow
-control) and the framed output modes that carry them alongside data.
-Those are being extracted incrementally from the Node binding's
-napi-rs addon, which today holds the complete implementation. Progress
-is tracked in `plans/rust-cli.md`.
+**Not implemented yet**: error injection and the RX drop policy
+(`IOCTL_GCOM_INJECT_RX_ERRORS`, `IOCTL_GCOM_SET_DROP_POLICY`), which
+the Node binding exposes. Progress is tracked in `plans/rust-cli.md`.
 
 **If you need a full GhostCOM integration right now, use the Node.js
 package** — see [`src/node`](../node/) in the repository.
@@ -77,13 +78,54 @@ producer | ghostcom --number 53         # feed the app
 | `--number N` | COM number to create (0 auto-assigns) |
 | `--attach N` | Use an existing port by companion index instead of creating one |
 | `--no-input` | Receive only; never write stdin to the port |
+| `--signals` | Report serial configuration changes |
+| `--format` | `raw` (default), `framed`, or `json` |
+| `--dtr` / `--rts` | Assert companion-side DTR/RTS at startup |
 
 > The driver releases a port when its companion handle closes, so a
 > port does **not** outlive the `ghostcom` process — including one you
 > reached with `--attach`. That is driver behaviour, not a CLI choice.
 
-Framed and JSON output modes carrying signal changes alongside the data
-are not implemented yet (phase 3 of `plans/rust-cli.md`).
+### Watching signals
+
+The COM side configures the port as if it were real hardware. None of
+that affects how bytes move, but all of it is observable — which is
+often the whole reason to reach for a virtual port.
+
+With `--signals` in raw mode, changes go to **stderr**, so stdout stays
+byte-exact:
+
+```console
+$ ghostcom --number 61 --signals --no-input > capture.bin
+ghostcom: signal #1 [com-open] 9600 8n1 dtr=0 rts=0 break=0
+ghostcom: signal #2 [baud] 19200 8n1 dtr=0 rts=0 break=0
+ghostcom: signal #16 [baud] 57600 8n1 dtr=0 rts=0 break=0
+ghostcom: signal #29 [wait-mask] 57600 8n1 dtr=1 rts=0 break=0
+```
+
+That is the out-of-band option. To get everything on **one** stream
+instead, pick a format that wraps the data:
+
+`--format json` — newline-delimited JSON:
+
+```json
+{"t":"signal","seq":16,"changed":["baud"],"baud":115200,"dataBits":8,"parity":"even","stopBits":"1","dtr":true,"rts":true,"break":false,"waitMask":507}
+{"t":"data","len":5,"hex":"4441544121"}
+{"t":"signal","seq":44,"changed":["com-close"],"baud":115200,...}
+```
+
+`--format framed` — length-prefixed binary, for programs rather than
+people:
+
+```
+[u8 kind][u32-le length][payload]
+
+kind 0x01  DATA    payload = raw bytes from the port
+kind 0x02  SIGNAL  payload = GcomSignalState exactly as the driver sent it
+```
+
+Records never interleave: the port reader and the signal watcher run on
+separate threads but serialise through one sink.
 
 ### Other platforms
 

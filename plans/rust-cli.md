@@ -137,9 +137,25 @@ driver, rather than one big unverifiable drop.
       that port's `PONG2` came back out of the CLI's stdout, and stdout
       contained *exactly* those 5 bytes and nothing else. Clean
       teardown, no zombies.
-- [ ] **Phase 3 — signals + framed/json modes.** Inverted-call signal
-      watcher, `framing.rs`, `--format`/`--hex`/`--signals`. Verify by
-      changing baud/DTR from another process and seeing records appear.
+- [x] **Phase 3 — signals + framed/json modes.** DONE.
+      `signals.rs` (inverted-call watcher, snapshot, set DTR/RTS),
+      `framing.rs` (raw/framed/json sinks), and
+      `--format` / `--signals` / `--dtr` / `--rts`.
+      **Verified against the running driver** by driving a
+      `System.IO.Ports.SerialPort` from PowerShell:
+      - `--format json` captured `com-open`, baud 9600→115200, parity
+        →even, `dtr`, `rts`, a `data` record (`hex":"4441544121"` =
+        `DATA!`), and `com-close`, correctly interleaved.
+      - `--signals` in raw mode put the signal log on stderr while
+        stdout held *exactly* the 8 bytes `RAWBYTES` — the out-of-band
+        option.
+      - `--format framed` decoded to 15 records consuming
+        **865/865 bytes exactly**, 56-byte signal payloads
+        (`sizeof(GcomSignalState)`), `0x100` com-open → `0x1` baud →
+        DATA → `0x200` com-close.
+      `--hex` from the original sketch was dropped: `json` already
+      renders data as hex, so it would have been a second way to say
+      the same thing.
 - [ ] **Phase 4 — cross-platform + CI.** `unsupported.rs`, build the
       binary for Linux/macOS/Windows in CI, ship it in the release
       bundles.
@@ -185,13 +201,42 @@ driver, rather than one big unverifiable drop.
   sharing one OVERLAPPED would race the kernel's completion write.
   Each half of a `Port` owns its own.
 
+### Phase 3 findings
+
+- **Companion IOCTLs must go through an overlapped path.**
+  `Device::ioctl` passes a null OVERLAPPED, which is only correct for a
+  handle opened synchronously (the control device). Doing that to a
+  handle opened `FILE_FLAG_OVERLAPPED` — every companion device — is
+  undefined and hangs. Added `ioctl_overlapped`; `get_signals`,
+  `set_signals` and the inverted-call wait all use it.
+- **`cargo` auto-discovers every `src/bin/*.rs` as its own binary**, so
+  a helper module beside `ghostcom.rs` was compiled as a second crate
+  and failed with "main function not found". The CLI now lives in
+  `src/bin/ghostcom/{main.rs,framing.rs}`.
+- **The driver's `changed_mask` is approximate.** A single
+  `SetCommState` from the COM side produces several notifications, and
+  a parity change can arrive flagged `baud`. Sequence numbers also skip
+  values. Report the mask as-is rather than trying to normalise it —
+  the full snapshot in each record is the reliable part.
+- Signal records and data records share one stdout, so both threads
+  emit through a single mutex-guarded sink. The framed decode
+  consuming exactly 865/865 bytes is what proves records never
+  interleave.
+
+## Not implemented
+
+The Node binding still exposes two things this crate does not:
+`IOCTL_GCOM_INJECT_RX_ERRORS` (error injection) and
+`IOCTL_GCOM_SET_DROP_POLICY`. Neither is needed for "trying basic
+things", so they are deliberately left out for now.
+
 ## Progress log
 
 - [x] Design settled with the user (scope, default behaviour,
       cross-platform meaning, placement).
 - [x] Phase 1 — control ops, verified end to end against the driver.
 - [x] Phase 2 — data passthrough, verified bidirectionally.
-- [ ] Phase 3 — signals + framed/json modes. **Next.**
+- [x] Phase 3 — signals + framed/json modes, all three verified.
 - [x] Phase 4 (CI half) — `check-rust-portability` job builds the crate
       and CLI on ubuntu + macOS and asserts the binary exits 3 with an
       "unsupported" message. The CLI is also uploaded as a CI artifact.

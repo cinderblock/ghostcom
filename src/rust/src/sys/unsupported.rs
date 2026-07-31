@@ -33,6 +33,17 @@ impl Device {
         Err(Error::UnsupportedPlatform)
     }
 
+    /// Issue an overlapped IOCTL. Unreachable — no `Device` can exist.
+    pub fn ioctl_overlapped(
+        &self,
+        _ov: &mut Overlapped,
+        _code: u32,
+        _input: &[u8],
+        _output: &mut [u8],
+    ) -> Result<usize> {
+        Err(Error::UnsupportedPlatform)
+    }
+
     /// Read bytes. Unreachable — no `Device` can exist.
     pub fn read(&self, _ov: &mut Overlapped, _buf: &mut [u8]) -> Result<usize> {
         Err(Error::UnsupportedPlatform)

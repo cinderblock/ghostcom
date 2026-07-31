@@ -8,6 +8,8 @@
 //! Builds on every platform. Off Windows it runs and exits with a clear
 //! message, because the driver is Windows-only today.
 
+mod framing;
+
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -42,6 +44,32 @@ struct Cli {
     /// Receive only — never write stdin to the port.
     #[arg(long)]
     no_input: bool,
+
+    /// How to render the port's output on stdout.
+    ///
+    /// `raw` is byte-for-byte passthrough and adds nothing. `framed`
+    /// and `json` wrap the data so signal changes can share the same
+    /// stream instead of needing a separate channel.
+    #[arg(long, value_enum, default_value_t = framing::Format::Raw)]
+    format: framing::Format,
+
+    /// Report serial signal changes (baud, DTR/RTS, flow control).
+    ///
+    /// In `raw` mode these go to stderr, so stdout stays pure data. In
+    /// `framed`/`json` they are records on stdout, and this flag is
+    /// implied.
+    #[arg(long)]
+    signals: bool,
+
+    /// Assert companion-side DTR at startup (appears as DSR+DCD on the
+    /// COM side).
+    #[arg(long)]
+    dtr: bool,
+
+    /// Assert companion-side RTS at startup (appears as CTS on the COM
+    /// side).
+    #[arg(long)]
+    rts: bool,
 }
 
 #[derive(Subcommand)]
@@ -74,7 +102,7 @@ fn main() -> ExitCode {
         Some(Command::List) => cmd_list(),
         Some(Command::Create { number }) => cmd_create(number),
         Some(Command::Destroy { companion_index }) => cmd_destroy(companion_index),
-        None => cmd_passthrough(cli.number, cli.attach, cli.no_input),
+        None => cmd_passthrough(&cli),
     };
 
     match result {
@@ -174,11 +202,12 @@ fn cmd_destroy(companion_index: u32) -> Result<(), Error> {
 /// All status output goes to **stderr**, deliberately: stdout carries
 /// nothing but port bytes, so `ghostcom > capture.bin` and
 /// `producer | ghostcom | consumer` do the obvious thing.
-fn cmd_passthrough(number: u32, attach: Option<u32>, no_input: bool) -> Result<(), Error> {
+fn cmd_passthrough(cli: &Cli) -> Result<(), Error> {
     if !ghostcom::SUPPORTED {
         return Err(Error::UnsupportedPlatform);
     }
 
+    let (number, attach, no_input) = (cli.number, cli.attach, cli.no_input);
     let control = Control::open()?;
 
     // Attaching borrows someone else's port; creating makes one we are
@@ -213,9 +242,17 @@ fn cmd_passthrough(number: u32, attach: Option<u32>, no_input: bool) -> Result<(
         port.port_number(),
         port.companion_index()
     );
+    if cli.dtr || cli.rts {
+        port.set_signals(cli.dtr, cli.rts)?;
+        eprintln!(
+            "ghostcom: asserted dtr={} rts={} (COM side sees DSR+DCD / CTS)",
+            cli.dtr, cli.rts
+        );
+    }
+
     eprintln!("ghostcom: passthrough — stdin -> port, port -> stdout. Ctrl-C to stop.");
 
-    let result = pump(&port, no_input);
+    let result = pump(&port, no_input, cli.format, cli.signals);
 
     // Teardown. Dropping `port` closes the companion handle, and the
     // driver destroys a port whose companion has closed — verified: a
@@ -245,10 +282,25 @@ fn cmd_passthrough(number: u32, attach: Option<u32>, no_input: bool) -> Result<(
 }
 
 /// Run both directions until stdin ends or a side errors.
-fn pump(port: &Port, no_input: bool) -> Result<(), Error> {
-    use std::io::{Read, Write};
+fn pump(
+    port: &Port,
+    no_input: bool,
+    format: framing::Format,
+    want_signals: bool,
+) -> Result<(), Error> {
+    use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+
+    // Non-raw formats carry signals inline, so asking for them is
+    // implied. In raw mode they only appear if explicitly requested,
+    // and then on stderr so stdout stays pure data.
+    let signals_on_stdout = format != framing::Format::Raw;
+    let watch_signals = want_signals || signals_on_stdout;
+
+    // One sink behind one mutex: the reader and the signal watcher both
+    // emit, and a record must not be interleaved with another.
+    let sink = Arc::new(Mutex::new(framing::sink_for(format)));
 
     let mut reader = port.reader()?;
 
@@ -262,9 +314,9 @@ fn pump(port: &Port, no_input: bool) -> Result<(), Error> {
     let reader_stop = Arc::clone(&stop);
 
     // Port -> stdout on its own thread.
+    let reader_sink = Arc::clone(&sink);
     let pump_out = std::thread::spawn(move || -> std::io::Result<()> {
         let mut buf = vec![0u8; 64 * 1024];
-        let stdout = std::io::stdout();
         loop {
             if reader_stop.load(Ordering::SeqCst) {
                 return Ok(());
@@ -276,13 +328,41 @@ fn pump(port: &Port, no_input: bool) -> Result<(), Error> {
                     return Err(std::io::Error::other(e.to_string()));
                 }
             };
-            let mut lock = stdout.lock();
-            lock.write_all(&buf[..n])?;
-            // Unbuffered on purpose: a passthrough that batches bytes
-            // is useless for watching an interactive protocol.
-            lock.flush()?;
+            let mut out = reader_sink.lock().expect("sink poisoned");
+            out.emit(framing::Record::Data(&buf[..n]))?;
         }
     });
+
+    // Signal changes on a third thread, when wanted. This is an
+    // inverted call: the driver holds the IOCTL until something moves.
+    let signal_thread = if watch_signals {
+        let mut watcher = port.watcher()?;
+        let signal_sink = Arc::clone(&sink);
+        let signal_stop = Arc::clone(&stop);
+        Some(std::thread::spawn(move || -> std::io::Result<()> {
+            loop {
+                if signal_stop.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                match watcher.wait() {
+                    Ok(None) => return Ok(()), // cancelled during shutdown
+                    Ok(Some(state)) => {
+                        if signals_on_stdout {
+                            let mut out = signal_sink.lock().expect("sink poisoned");
+                            out.emit(framing::Record::Signal(&state))?;
+                        } else {
+                            // raw mode + --signals: out-of-band on
+                            // stderr, leaving stdout byte-exact.
+                            eprintln!("ghostcom: signal {}", ghostcom::signals::summary(&state));
+                        }
+                    }
+                    Err(e) => return Err(std::io::Error::other(e.to_string())),
+                }
+            }
+        }))
+    } else {
+        None
+    };
 
     // stdin -> port on this thread.
     let mut send_err = None;
@@ -309,7 +389,11 @@ fn pump(port: &Port, no_input: bool) -> Result<(), Error> {
         // keep cancelling until it actually stops — whichever side wins
         // the race, one of these two mechanisms catches it.
         stop.store(true, Ordering::SeqCst);
-        while !pump_out.is_finished() {
+        while !pump_out.is_finished()
+            || signal_thread.as_ref().is_some_and(|t| !t.is_finished())
+        {
+            // Cancels every pending operation on the handle, so this
+            // unblocks the reader and the signal wait together.
             port.cancel_io();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -325,6 +409,14 @@ fn pump(port: &Port, no_input: bool) -> Result<(), Error> {
         Ok(Ok(())) => {}
         Ok(Err(e)) => eprintln!("ghostcom: read stopped: {e}"),
         Err(_) => eprintln!("ghostcom: reader thread panicked"),
+    }
+
+    if let Some(t) = signal_thread {
+        match t.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("ghostcom: signal watch stopped: {e}"),
+            Err(_) => eprintln!("ghostcom: signal thread panicked"),
+        }
     }
 
     match send_err {

@@ -250,6 +250,64 @@ impl Drop for Overlapped {
 }
 
 impl Device {
+    /// Issue an IOCTL on an **overlapped** handle and wait for it.
+    ///
+    /// [`Device::ioctl`] passes a null OVERLAPPED, which is only correct
+    /// for a handle opened synchronously (the control device). Doing
+    /// that to a handle opened with `FILE_FLAG_OVERLAPPED` — every
+    /// companion device — is undefined and hangs in practice. Companion
+    /// IOCTLs must come through here.
+    ///
+    /// Returns the number of bytes written to `output`, or `Ok(0)` if
+    /// the operation was cancelled (see [`Device::cancel_io`]). That
+    /// matters for the inverted-call signal wait, which is cancelled
+    /// rather than completed during shutdown.
+    pub fn ioctl_overlapped(
+        &self,
+        ov: &mut Overlapped,
+        code: u32,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<usize> {
+        ov.reset();
+
+        let in_ptr = if input.is_empty() {
+            None
+        } else {
+            Some(input.as_ptr() as *const c_void)
+        };
+        let out_ptr = if output.is_empty() {
+            None
+        } else {
+            Some(output.as_mut_ptr() as *mut c_void)
+        };
+
+        // SAFETY: pointers derive from live slices whose lengths are
+        // passed alongside; we block on completion before returning, so
+        // both outlive the kernel's use of them.
+        let result = unsafe {
+            DeviceIoControl(
+                self.handle,
+                code,
+                in_ptr,
+                input.len() as u32,
+                out_ptr,
+                output.len() as u32,
+                None,
+                Some(ov.inner.as_mut() as *mut OVERLAPPED),
+            )
+        };
+
+        match result {
+            Ok(()) => self.overlapped_result(ov),
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => self.overlapped_result(ov),
+            Err(e) => Err(Error::Ioctl {
+                code,
+                source: os_error(&e),
+            }),
+        }
+    }
+
     /// Read from the device, blocking until at least one byte arrives.
     ///
     /// Returns `Ok(0)` only when the driver completes the read with no

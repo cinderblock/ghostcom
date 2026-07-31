@@ -23,7 +23,10 @@ cli = ["dep:clap"]
 
 [[bin]]
 name = "ghostcom"
-path = "src/bin/ghostcom.rs"
+# A directory rather than a bare .rs: cargo auto-discovers every
+# src/bin/*.rs as its own binary, so the CLI's helper modules have to
+# live beside its main.rs instead of next to it.
+path = "src/bin/ghostcom/main.rs"
 required-features = ["cli"]
 
 [dependencies]

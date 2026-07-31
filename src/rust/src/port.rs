@@ -77,6 +77,27 @@ impl Port {
         })
     }
 
+    /// Read the current serial signal state.
+    pub fn signals(&self) -> Result<crate::wire::GcomSignalState> {
+        crate::signals::get_signals(&self.device)
+    }
+
+    /// Set the companion-side output signals.
+    ///
+    /// Null-modem crossover applies: DTR set here appears as DSR + DCD
+    /// on the COM side, RTS appears as CTS.
+    pub fn set_signals(&self, dtr: bool, rts: bool) -> Result<()> {
+        crate::signals::set_signals(&self.device, dtr, rts)
+    }
+
+    /// Take a watcher that blocks until the COM side changes something.
+    pub fn watcher(&self) -> Result<crate::signals::SignalWatcher> {
+        Ok(crate::signals::SignalWatcher {
+            device: Arc::clone(&self.device),
+            ov: Overlapped::new()?,
+        })
+    }
+
     /// Cancel in-flight I/O on this device.
     ///
     /// A reader blocked in [`PortReader::read`] waits indefinitely for
