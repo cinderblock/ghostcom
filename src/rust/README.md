@@ -3,7 +3,7 @@
 Virtual COM port creation for Windows, backed by the GhostCOM KMDF
 kernel driver.
 
-## Status: control operations work; data path in progress
+## Status: control ops and the data path work; signals still to come
 
 Implemented and verified against a running driver:
 
@@ -14,11 +14,14 @@ Implemented and verified against a running driver:
 - [`error`] — the crate's error type
 - a `ghostcom` CLI (see below)
 
-**Not implemented yet**: opening a port's companion device, reading and
-writing bytes, and watching signal changes. Those are being extracted
-incrementally from the Node binding's napi-rs addon, which today holds
-the complete implementation. Progress is tracked in
-`plans/rust-cli.md`.
+- [`Port`] — open a port's companion device and read/write bytes,
+  with separate reader and writer halves for concurrent use
+
+**Not implemented yet**: watching signal changes (baud, DTR/RTS, flow
+control) and the framed output modes that carry them alongside data.
+Those are being extracted incrementally from the Node binding's
+napi-rs addon, which today holds the complete implementation. Progress
+is tracked in `plans/rust-cli.md`.
 
 **If you need a full GhostCOM integration right now, use the Node.js
 package** — see [`src/node`](../node/) in the repository.
@@ -50,8 +53,37 @@ PORT     COMPANION  COM-OPEN  COMPANION-OPEN
 COM51    51         no        no
 ```
 
-Byte passthrough — the eventual default mode — is not implemented yet;
-running `ghostcom` with no subcommand says so rather than pretending.
+### Passthrough (the default)
+
+Run with no subcommand and it creates a port, then pipes bytes straight
+through — stdin to the port, port to stdout:
+
+```console
+$ ghostcom --number 53
+ghostcom: created COM53 (companion 53)
+ghostcom: passthrough — stdin -> port, port -> stdout. Ctrl-C to stop.
+```
+
+**stdout carries port bytes and nothing else** — all status goes to
+stderr — so redirection and pipelines do the obvious thing:
+
+```bash
+ghostcom --number 53 > capture.bin      # record what the app sends
+producer | ghostcom --number 53         # feed the app
+```
+
+| Flag | Effect |
+|------|--------|
+| `--number N` | COM number to create (0 auto-assigns) |
+| `--attach N` | Use an existing port by companion index instead of creating one |
+| `--no-input` | Receive only; never write stdin to the port |
+
+> The driver releases a port when its companion handle closes, so a
+> port does **not** outlive the `ghostcom` process — including one you
+> reached with `--attach`. That is driver behaviour, not a CLI choice.
+
+Framed and JSON output modes carrying signal changes alongside the data
+are not implemented yet (phase 3 of `plans/rust-cli.md`).
 
 ### Other platforms
 

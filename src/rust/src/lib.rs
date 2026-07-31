@@ -33,6 +33,7 @@
 
 pub mod control;
 pub mod error;
+pub mod port;
 pub mod sys;
 
 // `ioctl` and `wire` are hand-kept mirrors of the napi addon's
@@ -49,4 +50,5 @@ pub mod wire;
 
 pub use control::{Control, MAX_PORTS};
 pub use error::{Error, Result};
+pub use port::{Port, PortReader, PortWriter};
 pub use sys::{BACKEND, SUPPORTED};

@@ -128,9 +128,15 @@ driver, rather than one big unverifiable drop.
       Also verified: `cargo check` passes for
       `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, and clippy
       is clean with `--all-targets --all-features -D warnings`.
-- [ ] **Phase 2 — data passthrough.** Companion device open, overlapped
-      read/write, the default passthrough mode. Verify by pumping bytes
-      between the CLI and a second endpoint.
+- [x] **Phase 2 — data passthrough.** DONE.
+      `Overlapped` context, `Device::read`/`write_all`/`cancel_io`,
+      `port.rs` with split reader/writer halves, and the default
+      passthrough mode with `--number` / `--attach` / `--no-input`.
+      **Verified bidirectionally against the running driver**: stdin
+      `PING2` reached a `System.IO.Ports.SerialPort` opened on COM59,
+      that port's `PONG2` came back out of the CLI's stdout, and stdout
+      contained *exactly* those 5 bytes and nothing else. Clean
+      teardown, no zombies.
 - [ ] **Phase 3 — signals + framed/json modes.** Inverted-call signal
       watcher, `framing.rs`, `--format`/`--hex`/`--signals`. Verify by
       changing baud/DTR from another process and seeing records appear.
@@ -152,13 +158,40 @@ driver, rather than one big unverifiable drop.
   crate is no longer trivially auditable; keep `clap` strictly behind
   the `cli` feature so library consumers are unaffected.
 
+### Phase 2 findings
+
+- **A lone `cancel_io()` is not a shutdown mechanism.** It races the
+  reader: if the cancel lands before the reader thread has issued its
+  first `ReadFile`, nothing is pending, the cancel is a no-op, and the
+  read that follows blocks forever. This hung reproducibly with
+  `printf x | ghostcom --attach N`, where stdin EOFs almost instantly;
+  a 25-second producer masked it completely. Shutdown now sets an
+  `AtomicBool` *and* re-issues `cancel_io()` until the thread reports
+  finished, so whichever side wins the race, one path catches it.
+  Verified 5/5 clean exits after the fix.
+- **A cancelled read reports `ERROR_OPERATION_ABORTED` (995), not
+  success with zero bytes.** Mapped to `Ok(0)` so the normal shutdown
+  path stops printing an alarming error on every exit.
+- **The driver releases a port when its companion handle closes.**
+  Confirmed directly: create COM55 with `ghostcom create` (which only
+  touches the control device), attach to it, exit — the port is gone.
+  So `--attach` cannot "leave the port alone", and the CLI no longer
+  claims it does. The upside is that Ctrl-C does not leak ports.
+- **`windows::core::Error` carries an HRESULT, not a Win32 code.**
+  Passing it straight to `io::Error::from_raw_os_error` prints
+  "os error -2147023728" where a reader expects 1168. `os_error()` now
+  unwraps `HRESULT_FROM_WIN32`.
+- `Overlapped` is `Send` but deliberately **not** `Sync` — two threads
+  sharing one OVERLAPPED would race the kernel's completion write.
+  Each half of a `Port` owns its own.
+
 ## Progress log
 
 - [x] Design settled with the user (scope, default behaviour,
       cross-platform meaning, placement).
 - [x] Phase 1 — control ops, verified end to end against the driver.
-- [ ] Phase 2 — data passthrough (the default mode). **Next.**
-- [ ] Phase 3 — signals + framed/json modes.
+- [x] Phase 2 — data passthrough, verified bidirectionally.
+- [ ] Phase 3 — signals + framed/json modes. **Next.**
 - [x] Phase 4 (CI half) — `check-rust-portability` job builds the crate
       and CLI on ubuntu + macOS and asserts the binary exits 3 with an
       "unsupported" message. The CLI is also uploaded as a CI artifact.

@@ -9,17 +9,38 @@ use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0,
 };
-use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
 use crate::error::{Error, Result};
 
 /// Path to the driver's control device.
 const CONTROL_DEVICE_PATH: &str = r"\\.\GCOMControl";
+
+/// Turn a `windows::core::Error` into a `std::io::Error` carrying the
+/// underlying Win32 code rather than the wrapping HRESULT.
+///
+/// `windows` reports failures as HRESULTs. Feeding one straight to
+/// `from_raw_os_error` still formats the right message, but prints an
+/// unhelpful signed HRESULT ("os error -2147023728") where the reader
+/// expects a Win32 code (1168). `HRESULT_FROM_WIN32` sets the high word
+/// to 0x8007, so undo that when it is present.
+fn os_error(e: &windows::core::Error) -> std::io::Error {
+    let hr = e.code().0 as u32;
+    let code = if (hr & 0xFFFF_0000) == 0x8007_0000 {
+        (hr & 0xFFFF) as i32
+    } else {
+        hr as i32
+    };
+    std::io::Error::from_raw_os_error(code)
+}
 
 /// Encode a Rust string as a NUL-terminated UTF-16 buffer for Win32.
 fn wide(s: &str) -> Vec<u16> {
@@ -83,7 +104,7 @@ impl Device {
         }
         .map_err(|e| Error::DeviceOpen {
             path: path.to_string(),
-            source: std::io::Error::from_raw_os_error(e.code().0),
+            source: os_error(&e),
         })?;
 
         if handle.is_invalid() {
@@ -136,7 +157,7 @@ impl Device {
             Ok(()) => Ok(bytes_returned),
             Err(e) => Err(Error::Ioctl {
                 code,
-                source: std::io::Error::from_raw_os_error(e.code().0),
+                source: os_error(&e),
             }),
         }
     }
@@ -145,6 +166,192 @@ impl Device {
     #[allow(dead_code)]
     pub(crate) fn raw(&self) -> HANDLE {
         self.handle
+    }
+}
+
+// SAFETY: Windows kernel object handles are process-wide and the kernel
+// synchronises access to them internally, so using one device handle
+// from several threads is sound. The `windows` crate does not derive
+// Send/Sync for HANDLE only because it models it as a raw pointer.
+//
+// This is safe *for this type* because:
+//   - Every concurrent operation supplies its own OVERLAPPED and its own
+//     event (see `Overlapped`). Sharing one OVERLAPPED across
+//     simultaneous operations would be a genuine data race; nothing here
+//     does that.
+//   - `Drop` closes the handle, and it can only run once the last owner
+//     is gone. Callers share a `Device` through `Arc`, so no thread can
+//     still be issuing I/O when the close happens.
+//
+// The addon reaches the same conclusion with its `SendHandle` wrapper.
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
+/// A reusable OVERLAPPED plus its completion event.
+///
+/// One of these belongs to exactly one in-flight operation. The reader
+/// and writer halves of a port each own theirs, which is what makes
+/// concurrent read/write on a single handle safe.
+pub struct Overlapped {
+    inner: Box<OVERLAPPED>,
+    event: HANDLE,
+}
+
+// SAFETY: an Overlapped owns its OVERLAPPED and its event outright, and
+// every method takes &mut self, so Rust's ownership rules already
+// guarantee only one thread touches it at a time. Handing that whole
+// bundle to another thread is therefore fine.
+//
+// Deliberately NOT Sync: two threads issuing operations against a
+// single shared OVERLAPPED simultaneously is a real data race, and the
+// kernel would write completion status into a structure the other
+// thread believes it owns. Each half of a Port gets its own.
+unsafe impl Send for Overlapped {}
+
+// OVERLAPPED has no Debug impl, and its contents are kernel-owned
+// while an operation is in flight — printing them would be misleading
+// as well as awkward.
+impl std::fmt::Debug for Overlapped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Overlapped").finish_non_exhaustive()
+    }
+}
+
+impl Overlapped {
+    /// Allocate an OVERLAPPED with a manual-reset event.
+    pub fn new() -> Result<Self> {
+        // Manual reset, initially unsignalled — matches what
+        // GetOverlappedResult expects.
+        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .map_err(|e| Error::Io(os_error(&e)))?;
+
+        let mut inner = Box::new(OVERLAPPED::default());
+        inner.hEvent = event;
+        Ok(Self { inner, event })
+    }
+
+    /// Clear state between operations.
+    fn reset(&mut self) {
+        let event = self.event;
+        *self.inner = OVERLAPPED::default();
+        self.inner.hEvent = event;
+    }
+}
+
+impl Drop for Overlapped {
+    fn drop(&mut self) {
+        if !self.event.is_invalid() {
+            // SAFETY: event came from CreateEventW and is closed once.
+            unsafe {
+                let _ = CloseHandle(self.event);
+            }
+        }
+    }
+}
+
+impl Device {
+    /// Read from the device, blocking until at least one byte arrives.
+    ///
+    /// Returns `Ok(0)` only when the driver completes the read with no
+    /// data, which the caller should treat as end-of-stream.
+    pub fn read(&self, ov: &mut Overlapped, buf: &mut [u8]) -> Result<usize> {
+        ov.reset();
+
+        // SAFETY: buf and the OVERLAPPED both outlive the call — we
+        // block on completion below before returning.
+        let result = unsafe {
+            ReadFile(
+                self.handle,
+                Some(buf),
+                None,
+                Some(ov.inner.as_mut() as *mut OVERLAPPED),
+            )
+        };
+
+        match result {
+            Ok(()) => self.overlapped_result(ov),
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => self.overlapped_result(ov),
+            Err(e) => Err(Error::Io(os_error(&e))),
+        }
+    }
+
+    /// Write the whole buffer to the device.
+    pub fn write_all(&self, ov: &mut Overlapped, mut buf: &[u8]) -> Result<()> {
+        while !buf.is_empty() {
+            ov.reset();
+
+            // SAFETY: as for `read`.
+            let result = unsafe {
+                WriteFile(
+                    self.handle,
+                    Some(buf),
+                    None,
+                    Some(ov.inner.as_mut() as *mut OVERLAPPED),
+                )
+            };
+
+            let written = match result {
+                Ok(()) => self.overlapped_result(ov)?,
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                    self.overlapped_result(ov)?
+                }
+                Err(e) => return Err(Error::Io(os_error(&e))),
+            };
+
+            if written == 0 {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "device accepted no bytes",
+                )));
+            }
+            buf = &buf[written..];
+        }
+        Ok(())
+    }
+
+    /// Wait for a pending operation and report how many bytes moved.
+    fn overlapped_result(&self, ov: &mut Overlapped) -> Result<usize> {
+        // SAFETY: the event belongs to this OVERLAPPED and is valid.
+        let wait = unsafe { WaitForSingleObject(ov.event, INFINITE) };
+        if wait != WAIT_OBJECT_0 {
+            return Err(Error::Io(std::io::Error::last_os_error()));
+        }
+
+        let mut transferred: u32 = 0;
+        // SAFETY: the operation has completed, so the OVERLAPPED is no
+        // longer owned by the kernel.
+        let result = unsafe {
+            GetOverlappedResult(
+                self.handle,
+                ov.inner.as_ref() as *const OVERLAPPED,
+                &mut transferred,
+                false,
+            )
+        };
+
+        match result {
+            Ok(()) => Ok(transferred as usize),
+
+            // A read cancelled by `cancel_io` completes with
+            // ERROR_OPERATION_ABORTED. That is the normal shutdown
+            // path, not a failure: report it as end-of-stream so
+            // callers don't have to special-case their own teardown.
+            Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => Ok(0),
+
+            Err(e) => Err(Error::Io(os_error(&e))),
+        }
+    }
+
+    /// Cancel any I/O this thread has pending on the device.
+    ///
+    /// Used to unblock a reader parked in `read` so the process can
+    /// shut down instead of hanging on a port nobody is writing to.
+    pub fn cancel_io(&self) {
+        // SAFETY: valid handle; CancelIoEx on a handle with nothing
+        // pending simply reports ERROR_NOT_FOUND, which we ignore.
+        unsafe {
+            let _ = CancelIoEx(self.handle, None);
+        }
     }
 }
 
