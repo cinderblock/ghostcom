@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ghostcom"
+version = "0.1.0"
+description = "Virtual COM port creation for Windows, backed by the GhostCOM KMDF driver"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["serial", "com-port", "virtual-serial", "windows", "kmdf"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Hardware",
+  "Topic :: Terminals :: Serial",
+]
+
+# No dependencies and no compiled extension: the binding is ctypes over
+# the Win32 API, so one universal wheel covers every supported Python
+# and both architectures. The driver is the only arch-specific piece.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/cinderblock/node-null"
+Repository = "https://github.com/cinderblock/node-null"
+
+[project.scripts]
+ghostcom = "ghostcom.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ghostcom"]
+
+[tool.hatch.build.targets.sdist]
+include = ["ghostcom", "README.md"]
+
+# Driver binaries are staged into ghostcom/driver/<arch>/ at publish
+# time by `bun run stage:driver`. They are build products, gitignored,
+# and must still ship in the wheel.
+[tool.hatch.build.targets.wheel.force-include]
+"ghostcom/driver" = "ghostcom/driver"

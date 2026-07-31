@@ -81,3 +81,11 @@ allure-report/
 allure-history/
 .allure-history-wt/
 .allure-history-init-*/
+
+# ── Build output: Python binding (src/python) ─────────────────
+src/python/dist/
+src/python/build/
+src/python/*.egg-info/
+src/python/**/__pycache__/
+src/python/ghostcom/driver/
+src/python/LICENSE

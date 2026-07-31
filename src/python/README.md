@@ -1,0 +1,135 @@
+# ghostcom
+
+Virtual COM port creation for Windows, backed by the GhostCOM KMDF
+kernel driver.
+
+Create fake serial ports that appear as real COM ports to the operating
+system. External applications open and use them as if they were physical
+serial devices, while your Python code controls the other end.
+
+> **Not published yet.** This package is not on PyPI, because there is
+> no code signing solution in place — a driver bundled today would be
+> test-signed and would not load without `bcdedit /set testsigning on`.
+
+## Pure Python, no compiled extension
+
+This binding is `ctypes` over the Win32 API. There is no C extension,
+no PyO3, no build step — so it ships as **one universal wheel** rather
+than a matrix of Python version × ABI × architecture. The driver is the
+only architecture-specific piece, and ARM64 comes free.
+
+## Usage
+
+```python
+from ghostcom import Control, Port
+
+with Control.open() as control:
+    info = control.create_port(10)          # 0 auto-assigns
+    print(f"created COM{info.port_number}")
+
+    with Port.open(info.companion_index, info.port_number) as port:
+        writer = port.writer()
+        reader = port.reader()
+
+        writer.write(b"hello from python\r\n")
+        data = reader.read()                # blocks until bytes arrive
+        print("got", data)
+
+    control.destroy_port(info.companion_index)
+```
+
+Watching what the external application does to the port:
+
+```python
+with Port.open(companion_index) as port:
+    watcher = port.watcher()
+    while (state := watcher.wait()) is not None:
+        print(ghostcom.signals.summary(state))
+        # #16 [baud] 115200 8n1 dtr=1 rts=0 break=0
+```
+
+Setting companion-side signals (null-modem crossover — DTR here shows
+up as DSR + DCD on the COM side, RTS as CTS):
+
+```python
+port.set_signals(dtr=True, rts=True)
+```
+
+## Command line
+
+The package installs a `ghostcom` script, and also runs as
+`python -m ghostcom`. It mirrors the Rust crate's CLI exactly — same
+subcommands, same flags, same output — so documentation transfers
+between bindings.
+
+```
+ghostcom status                   # is the driver installed and reachable?
+ghostcom version                  # driver and protocol version
+ghostcom list                     # active virtual ports
+ghostcom create [--number N]      # create a port
+ghostcom destroy <companion-idx>  # tear one down
+ghostcom [--number N]             # create a port, then pipe bytes through
+```
+
+```console
+$ ghostcom create --number 70
+Created COM70 (companion index 70)
+Destroy it with:  ghostcom destroy 70
+
+$ ghostcom list
+PORT     COMPANION  COM-OPEN  COMPANION-OPEN
+COM70    70         no        no
+```
+
+With no subcommand it creates a port and pipes bytes straight through:
+stdin to the port, port to stdout. **Status output goes to stderr**, so
+stdout carries port bytes and nothing else:
+
+```bash
+ghostcom --number 53 > capture.bin      # record what the app sends
+producer | ghostcom --number 53         # feed the app
+```
+
+| Flag | Effect |
+|------|--------|
+| `--number N` | COM number to create (0 auto-assigns) |
+| `--attach N` | Use an existing port by companion index |
+| `--no-input` | Receive only; never write stdin to the port |
+| `--signals` | Report serial configuration changes |
+| `--format` | `raw` (default), `framed`, or `json` |
+| `--dtr` / `--rts` | Assert companion-side DTR/RTS at startup |
+
+`--signals` in raw mode logs to stderr, keeping stdout byte-exact.
+`--format json` emits newline-delimited records instead:
+
+```json
+{"t": "signal", "seq": 16, "changed": ["baud"], "baud": 115200, ...}
+{"t": "data", "len": 7, "hex": "505954484f4e21"}
+```
+
+`--format framed` emits `[u8 kind][u32-le length][payload]`, byte-identical
+to the Rust CLI's framing.
+
+## Notes
+
+- The driver releases a port when its companion handle closes, so a
+  port does **not** outlive the process holding it — including one
+  reached with `--attach`. That is driver behaviour, not a binding
+  choice.
+- The driver's `changed_mask` is approximate: one `SetCommState` from
+  the COM side produces several notifications, and a parity change can
+  arrive flagged `baud`. The full snapshot in each record is the
+  reliable part.
+- Importing the package verifies its `ctypes` structure sizes against
+  the driver's protocol and fails loudly on a mismatch, rather than
+  silently misparsing every field.
+
+## Other platforms
+
+The package imports on Linux and macOS, where `SUPPORTED` is `False`
+and every operation raises `UnsupportedPlatform`. GhostCOM is
+Windows-only today; see `plans/linux-macos-implementation.md`.
+
+## License
+
+MIT
