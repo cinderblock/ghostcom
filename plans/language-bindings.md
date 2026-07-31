@@ -63,17 +63,26 @@ src/go/
 
 ## Plan / steps
 
-- [ ] 1. Python: wire structs + size assertions, verified against the
-      known-good sizes (`GcomSignalState` == 56).
-- [ ] 2. Python: `_win.py` device layer (sync control handle, overlapped
-      companion handle — mixing these up hangs; see plans/rust-cli.md).
-- [ ] 3. Python: `Control`, `Port`, signals, CLI.
-- [ ] 4. Python: verify against the live driver — create/list/destroy,
-      bidirectional bytes, signal capture.
-- [ ] 5. Go: same sequence.
-- [ ] 6. Wire both into `scripts/build.ts` (`build:python`, `build:go`,
-      `pack:*`) and into CI.
-- [ ] 7. Publish plumbing: PyPI metadata, Go module path/tagging.
+- [x] 1–4. **Python binding.** DONE. ctypes wire structs with size
+      assertions, `_win.py` device layer, `Control`/`Port`/signals, and
+      a CLI mirroring the Rust one.
+      **Verified against the live driver**: create/list/destroy with
+      Windows enumerating COM70; JSON capture of com-open, baud
+      9600→115200, dtr, a data record (`505954484f4e21` = `PYTHON!`)
+      and com-close; bidirectional passthrough with stdin reaching the
+      COM side and stdout holding exactly `BACK-TO-GO`.
+- [x] 5. **Go binding.** DONE. Same surface, no cgo, no module
+      dependencies. Verified: COM80 enumerated by Windows;
+      bidirectional passthrough; signals on stderr showing
+      baud 9600→57600 and rts; framed output decoding to 11 records
+      consuming exactly 623/623 bytes.
+- [x] 6a. Wired into `scripts/build.ts`: `build:python`, `build:go`,
+      `pack:python`, `pack:go`, and `stage:driver` now covers all four
+      packages. Verified the Python binding resolves the *staged*
+      bundle (`from_source_tree: False`), which validates the publish
+      layout end to end.
+- [ ] 6b. CI: add both bindings to `build.yml`. **Next.**
+- [ ] 7. Publish plumbing: PyPI trusted publishing, Go module tagging.
 
 ## Findings / gotchas
 
@@ -88,6 +97,29 @@ src/go/
 - The driver's `changed_mask` is approximate — one `SetCommState`
   produces several notifications and a parity change can arrive flagged
   `baud`. Surface it as-is.
+
+### Found while building
+
+- **Go's `encoding/binary` panics on structs with unexported fields**
+  ("reflect.Value.SetUint using value obtained using unexported
+  field"). The wire structs carry explicit padding to match the
+  driver's C layout, so `binary.Read` blew up the instant the first
+  signal arrived. Replaced with direct memory copies — also more
+  correct, since `binary.Read` would byte-swap on a big-endian host but
+  the driver emits native-endian structs, not a defined-endian wire
+  format. `SignalState` implements `encoding.BinaryMarshaler` so
+  callers have a safe way to forward a snapshot.
+- **`syscall.CreateEvent` is not exported on Windows** — it lives in
+  `golang.org/x/sys`. Resolved through `LazyDLL` instead, which kept
+  the module dependency-free.
+- **Python's `sys.stdin.buffer.read(n)` blocks until it has all n
+  bytes.** That would stall a passthrough until 64KB accumulated;
+  `read1` returns what one raw read yields.
+- **`spawnSync(..., {shell: true})` mangles quoted arguments on
+  Windows** — cmd.exe re-parses the command line. `scripts/build.ts`
+  now takes a `shell` parameter so `python -c "..."` can bypass it.
+- Python encodes stderr with the console codepage, so an em-dash
+  mojibakes on a default cp1252 console. CLI runtime output is ASCII.
 
 ## Things not to do
 

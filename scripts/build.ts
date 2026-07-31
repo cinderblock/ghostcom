@@ -27,16 +27,27 @@ const ROOT = path.resolve(import.meta.dir, "..");
 const DRIVER_DIR = path.join(ROOT, "src", "driver");
 const NODE_DIR = path.join(ROOT, "src", "node");
 const RUST_DIR = path.join(ROOT, "src", "rust");
+const PYTHON_DIR = path.join(ROOT, "src", "python");
+const GO_DIR = path.join(ROOT, "src", "go");
 
 /* Packages that bundle driver binaries at publish time. Each gets a
  * gitignored driver/ directory populated by `stage:driver`.
+ *
+ * The Python package nests its copy inside the importable package so
+ * that the wheel carries it and `importlib.resources` can find it;
+ * everyone else takes it at the package root.
  *
  * NOTE: "signed" is not yet true in any distributable sense — there is
  * no code signing solution set up. build-driver.ps1 self-signs with a
  * throwaway test cert, so staged binaries only load on machines with
  * test signing enabled. Nothing here is publishable until that is
  * fixed; see "Signing" in the root README. */
-const BUNDLING_PACKAGES = [NODE_DIR, RUST_DIR];
+const BUNDLING_PACKAGES: ReadonlyArray<{ root: string; driverDir: string }> = [
+  { root: NODE_DIR, driverDir: path.join(NODE_DIR, "driver") },
+  { root: RUST_DIR, driverDir: path.join(RUST_DIR, "driver") },
+  { root: PYTHON_DIR, driverDir: path.join(PYTHON_DIR, "ghostcom", "driver") },
+  { root: GO_DIR, driverDir: path.join(GO_DIR, "driver") },
+];
 
 /* MSBuild platform name → the directory name we stage it under. The
  * casing differs on purpose: MSBuild emits ARM64, but npm/cargo
@@ -59,10 +70,23 @@ const DRIVER_ARTIFACTS = [
 
 // ── process helpers ───────────────────────────────────────────
 
-function run(cmd: string, args: string[], cwd: string = ROOT): void {
+/**
+ * Run a command, inheriting stdio.
+ *
+ * `shell` defaults to true because bun/npm/napi are .cmd shims on
+ * Windows and are not otherwise resolvable. Pass false for a real
+ * executable whose arguments contain spaces or quotes — going through
+ * cmd.exe re-parses the command line and mangles them.
+ */
+function run(
+  cmd: string,
+  args: string[],
+  cwd: string = ROOT,
+  shell = true,
+): void {
   const rel = path.relative(ROOT, cwd) || ".";
   console.log(`\n→ [${rel}] ${cmd} ${args.join(" ")}`);
-  const r = spawnSync(cmd, args, { cwd, stdio: "inherit", shell: true });
+  const r = spawnSync(cmd, args, { cwd, stdio: "inherit", shell });
   if (r.error) throw r.error;
   if (r.status !== 0) {
     throw new Error(`${cmd} exited ${r.status} (in ${rel})`);
@@ -134,8 +158,8 @@ function stageDriver(): void {
     }
 
     for (const pkg of BUNDLING_PACKAGES) {
-      if (!existsSync(pkg)) continue;
-      const dest = path.join(pkg, "driver", arch);
+      if (!existsSync(pkg.root)) continue;
+      const dest = path.join(pkg.driverDir, arch);
       mkdirSync(dest, { recursive: true });
       for (const file of present) {
         cpSync(path.join(src, file), path.join(dest, file));
@@ -180,6 +204,60 @@ function packRust(): void {
   run("cargo", ["package", "--allow-dirty"], RUST_DIR);
 }
 
+function buildPython(): void {
+  if (!existsSync(path.join(PYTHON_DIR, "pyproject.toml"))) {
+    console.log("src/python has no pyproject.toml — skipping.");
+    return;
+  }
+  // Pure Python: there is nothing to compile, so "building" is an
+  // import check — which also runs the wire-struct size assertions.
+  // shell:false because the -c payload contains spaces and quotes.
+  run(
+    "python",
+    ["-c", "import ghostcom; print('ghostcom', ghostcom.__version__, 'import OK')"],
+    PYTHON_DIR,
+    false,
+  );
+}
+
+function buildGo(): void {
+  if (!existsSync(path.join(GO_DIR, "go.mod"))) {
+    console.log("src/go has no go.mod — skipping.");
+    return;
+  }
+  run("go", ["build", "./..."], GO_DIR);
+  run("go", ["vet", "./..."], GO_DIR);
+}
+
+function packPython(): void {
+  stageDriver();
+  stageLicense(PYTHON_DIR);
+  // `uv build` if available, else the stdlib build module.
+  run("python", ["-m", "build", "--wheel", "--sdist"], PYTHON_DIR);
+}
+
+function packGo(): void {
+  // Go has no package archive step — consumers `go get` the module by
+  // tag. The useful pre-publish check is that it builds for every
+  // target we claim, with no cgo.
+  for (const [goos, goarch] of [
+    ["windows", "amd64"],
+    ["windows", "arm64"],
+    ["linux", "amd64"],
+    ["darwin", "arm64"],
+  ]) {
+    console.log(`\n→ [src/go] cross-build ${goos}/${goarch}`);
+    const r = spawnSync("go", ["build", "./..."], {
+      cwd: GO_DIR,
+      stdio: "inherit",
+      shell: true,
+      env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: "0" },
+    });
+    if (r.status !== 0) throw new Error(`go build failed for ${goos}/${goarch}`);
+  }
+  console.log("\nGo module builds for every claimed target.");
+}
+
 function typecheck(): void {
   run("bunx", ["tsc", "-p", path.join("src", "node", "tsconfig.json"), "--noEmit"]);
 }
@@ -209,8 +287,16 @@ function clean(): void {
   nuke(path.join(DRIVER_DIR, "x64"));
   nuke(path.join(DRIVER_DIR, "ARM64"));
 
-  // Staged driver binaries
-  for (const pkg of BUNDLING_PACKAGES) nuke(path.join(pkg, "driver"));
+  // Python / Go build output
+  nuke(path.join(PYTHON_DIR, "dist"));
+  nuke(path.join(PYTHON_DIR, "build"));
+  nuke(path.join(GO_DIR, "ghostcom.exe"));
+
+  // Staged driver binaries and staged LICENSE copies
+  for (const pkg of BUNDLING_PACKAGES) {
+    nuke(pkg.driverDir);
+    nuke(path.join(pkg.root, "LICENSE"));
+  }
 
   // Stale pre-restructure output at the repo root. Harmless to keep,
   // but confusing — it looks like a current build.
@@ -223,22 +309,28 @@ function clean(): void {
 
 const COMMANDS: Record<string, { describe: string; run: (a: string[]) => void }> = {
   build: {
-    describe: "Build everything: driver, then node, then rust",
+    describe: "Build everything: driver, then every language binding",
     run: (a) => {
       buildDriver(a);
       buildNode();
       buildRust();
+      buildPython();
+      buildGo();
     },
   },
   "build:driver": { describe: "Build + test-sign the KMDF driver", run: buildDriver },
   "build:node": { describe: "Build the napi addon and compile TypeScript", run: buildNode },
   "build:rust": { describe: "Build the pure-Rust crate", run: buildRust },
+  "build:python": { describe: "Import-check the Python binding", run: buildPython },
+  "build:go": { describe: "Build and vet the Go binding", run: buildGo },
   "stage:driver": {
     describe: "Copy driver binaries into each package's driver/ (no signing)",
     run: stageDriver,
   },
   "pack:node": { describe: "Stage driver, build, and `npm pack` src/node", run: packNode },
   "pack:rust": { describe: "Stage driver and `cargo package` src/rust", run: packRust },
+  "pack:python": { describe: "Stage driver and build a wheel + sdist", run: packPython },
+  "pack:go": { describe: "Cross-build src/go for every claimed target", run: packGo },
   "install:driver": {
     describe: "Install the built driver on this machine",
     run: (a) => powershell("install-driver.ps1", a),

@@ -18,12 +18,23 @@ binding is a self-contained, independently publishable package.
 | [`src/driver`](src/driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
 | [`src/node`](src/node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
 | [`src/rust`](src/rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops, byte passthrough and signal watching work; error injection and drop policy do not. |
+| [`src/python`](src/python/) | PyPI — `ghostcom` | Partial | Pure-ctypes binding + CLI. No compiled extension, so one universal wheel. |
+| [`src/go`](src/go/) | Go modules | Partial | Pure-Go binding + CLI. No cgo and no module dependencies. |
 
 Nothing has been published to any registry yet; "Shipped" above means
 "works from a source checkout". Publishing is blocked on driver signing.
 
-Planned but **not started** — no code exists for these: `src/python/`,
-`src/csharp/`.
+Planned but **not started** — no code exists for these: `src/csharp/`.
+
+### Why the bindings have no compiled artifacts
+
+The Python and Go bindings are deliberately *pure* — ctypes over Win32
+and `syscall`+`LazyDLL` respectively, with no C extension and no cgo.
+All any binding does is `DeviceIoControl` against a device the driver
+already published, so a compiled binding would drag in a build matrix
+(Python version × ABI × arch; cgo toolchains) for nothing. Pure means
+**one universal artifact each**, and ARM64 comes free. The driver is the
+only architecture-specific piece, and the only thing needing signing.
 
 Supporting directories:
 
@@ -124,9 +135,13 @@ run `bun run scripts/build.ts help` for the full list.
 | `bun run build:driver -- -Platform ARM64` | Same, for ARM64 |
 | `bun run build:node` | Build the napi addon and compile TypeScript |
 | `bun run build:rust` | Build the pure-Rust crate |
+| `bun run build:python` | Import-check the Python binding (runs its size assertions) |
+| `bun run build:go` | Build and vet the Go binding |
 | `bun run stage:driver` | Copy driver binaries into each package's `driver/` (does not sign) |
 | `bun run pack:node` | Stage driver, build, and `npm pack` `src/node` |
 | `bun run pack:rust` | Stage driver and `cargo package` `src/rust` |
+| `bun run pack:python` | Stage driver and build a wheel + sdist |
+| `bun run pack:go` | Cross-build `src/go` for every claimed target |
 | `bun run install:driver` | Install the built driver on this machine |
 | `bun run uninstall:driver` | Remove the driver from this machine |
 | `bun run test` | Run the full suite via `scripts/run-tests.ts` |
