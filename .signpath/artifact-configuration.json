@@ -1,0 +1,26 @@
+{
+  "version": "1.0",
+  "artifacts": [
+    {
+      "name": "driver-sys",
+      "path": "ghostcom.sys",
+      "signing": {
+        "algorithm": "sha256"
+      }
+    },
+    {
+      "name": "driver-cat",
+      "path": "ghostcom.cat",
+      "signing": {
+        "algorithm": "sha256"
+      }
+    },
+    {
+      "name": "driver-port-cat",
+      "path": "ghostcom-port.cat",
+      "signing": {
+        "algorithm": "sha256"
+      }
+    }
+  ]
+}

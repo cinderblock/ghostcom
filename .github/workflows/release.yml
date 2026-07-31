@@ -50,6 +50,11 @@ jobs:
     permissions:
       # Required to create the release and upload assets.
       contents: write
+    env:
+      # Gate for the production signing steps below. Declared at job
+      # level (not step level) because a step's own `if:` cannot see its
+      # own `env:` block. Unset today, so signing is skipped entirely.
+      SIGNING_API_TOKEN: ${{ secrets.SIGNING_API_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -61,6 +66,50 @@ jobs:
 
       - name: Show what we got
         run: find artifacts -type f | sort
+
+      # ── Production code signing — NOT ACTIVE YET ────────────────────
+      #
+      # Placed here deliberately: artifacts are signed AFTER download and
+      # BEFORE bundling, so the zips contain signed binaries and the
+      # SHA256SUMS below cover the signed bytes.
+      #
+      # Everything here is gated on the SIGNING_API_TOKEN secret, which
+      # does not exist yet. With no secret set, these steps are skipped
+      # and the release behaves exactly as it always has: test-signed
+      # driver, honest warning banner, no behaviour change.
+      #
+      # Shape intentionally mirrors ThisIsFine's signing job so the two
+      # repos stay comparable — they are meant to share one key set.
+      # `.signpath/artifact-configuration.json` lists the signable
+      # artifacts and mirrors ThisIsFine's file. See docs/CODE-SIGNING.md.
+      #
+      # TWO STAGES ARE REQUIRED — this is where ghostcom diverges from
+      # ThisIsFine, which needs only stage 1:
+      #
+      #   1. Authenticode-sign ghostcom.sys + the .cat files with an EV
+      #      certificate held in a cloud HSM (provider TBD — SignPath /
+      #      Azure Trusted Signing / DigiCert KeyLocker / SSL.com eSigner).
+      #
+      #   2. Submit the signed .cat to Microsoft Partner Center for
+      #      ATTESTATION SIGNING and ship the countersigned catalog.
+      #      Stage 1 alone is NOT sufficient: since Windows 10 1607 a
+      #      kernel-mode driver will not load without a Dev Portal
+      #      signature, and cross-signing is no longer accepted. Stage 2
+      #      cannot be a plain Action — Partner Center submission is
+      #      asynchronous and needs a hardware-dev-center account.
+      #
+      # NOTE: this job runs on ubuntu-latest. An API-submission provider
+      # (SignPath) is fine here; anything that shells out to signtool.exe
+      # needs a windows runner, so picking such a provider means either
+      # splitting this job or moving signing into build.yml.
+      - name: Production signing (provider not chosen yet)
+        if: env.SIGNING_API_TOKEN != ''
+        run: |
+          echo "::error::SIGNING_API_TOKEN is set, but no signing provider is implemented."
+          echo "Pick a provider and implement stages 1 and 2 before releasing signed builds."
+          echo "Failing loudly on purpose: silently publishing test-signed binaries as if"
+          echo "they were production-signed would be worse than not releasing."
+          exit 1
 
       # One archive per architecture, each containing the addon and the
       # driver for that arch. Consumers download a single file.

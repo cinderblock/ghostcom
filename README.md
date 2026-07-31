@@ -17,7 +17,7 @@ binding is a self-contained, independently publishable package.
 |---------|----------|--------|-------------|
 | [`src/driver`](src/driver/) | — | Shipped | KMDF kernel driver. Shared infrastructure, not published on its own. |
 | [`src/node`](src/node/) | npm — `ghostcom` | Shipped | Node.js / Bun binding: Rust napi-rs addon + TypeScript API. |
-| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Skeleton | Pure-Rust crate. Protocol definitions only — no working API yet. |
+| [`src/rust`](src/rust/) | crates.io — `ghostcom` | Partial | Pure-Rust crate + the `ghostcom` CLI. Control ops and byte passthrough work; signal watching is not implemented yet. |
 
 Nothing has been published to any registry yet; "Shipped" above means
 "works from a source checkout". Publishing is blocked on driver signing.
@@ -158,6 +158,23 @@ You don't have to build anything to try it:
 Each package is also buildable on its own — `cd src/node && bun run
 build` is exactly what a single-binding release pipeline would call.
 
+### Trying it from the command line
+
+The Rust crate ships a small standalone binary, handy for poking at a
+port without writing any code:
+
+```bash
+cd src/rust && cargo build --release --features cli
+
+ghostcom status                  # is the driver loaded?
+ghostcom list                    # active virtual ports
+ghostcom --number 53             # create COM53, then pipe stdin <-> port
+```
+
+stdout carries port bytes only (status goes to stderr), so
+`ghostcom --number 53 > capture.bin` records exactly what the external
+application sent. See [`src/rust/README.md`](src/rust/README.md).
+
 ## Driver distribution
 
 > **Nothing here is publishable yet.** There is no code signing
@@ -196,15 +213,33 @@ the driver is well-formed and signable — nothing more.
 
 **To actually distribute**, all of this still has to be done:
 
-1. Obtain an EV code signing certificate
-2. Run the driver through Microsoft's [Hardware Lab Kit (HLK)](https://learn.microsoft.com/en-us/windows-hardware/test/hlk/)
-3. Submit for [attestation signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation) via the Hardware Dev Center
-4. Wire the signing step into CI (e.g. Azure SignTool + Azure Key Vault)
-   between the build and `stage:driver`
+1. Obtain an **EV** code signing certificate. EV is the only type
+   Microsoft's Partner Center accepts for kernel-mode submission. The
+   key must sit on FIPS 140-2 Level 2 hardware — but a **cloud HSM**
+   satisfies that, so no physical token is needed.
+2. Submit for [attestation signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation)
+   via the Hardware Dev Center, and ship the countersigned catalog.
+   Since Windows 10 1607 a driver will not load without a Dev Portal
+   signature; [cross-signing is no longer accepted](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cross-certificates-for-kernel-mode-code-signing).
+3. Wire the signing step into CI between the build and `stage:driver`.
+   A gated placeholder already exists in `release.yml`.
+
+Attestation signing does **not** require the
+[Hardware Lab Kit (HLK)](https://learn.microsoft.com/en-us/windows-hardware/test/hlk/) —
+Microsoft runs automated checks and countersigns. Full HLK/WHQL testing
+is only needed to distribute through Windows Update to retail audiences.
+
+Signing will run **only in CI, with keys delivered over the network** —
+never from a signing device attached to a workstation. GhostCOM and
+[ThisIsFine](https://github.com/cinderblock/ThisIsFine) are intended to
+share one key set and a similar config shape.
+
+See [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md) for the full plan,
+including why GhostCOM needs one more stage than a user-mode project.
 
 A UMDF v2 port, which needs only standard Authenticode signing and no
 attestation, is an alternative worth evaluating before committing to
-the EV/HLK path.
+the EV path.
 
 ## Roadmap
 
