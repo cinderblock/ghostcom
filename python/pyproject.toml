@@ -39,7 +39,12 @@ packages = ["ghostcom"]
 include = ["ghostcom", "README.md"]
 
 # Driver binaries are staged into ghostcom/driver/<arch>/ at publish
-# time by `bun run stage:driver`. They are build products, gitignored,
-# and must still ship in the wheel.
-[tool.hatch.build.targets.wheel.force-include]
-"ghostcom/driver" = "ghostcom/driver"
+# time by `bun run stage:driver`. They are gitignored build products,
+# but they live INSIDE the package directory, so `packages` above
+# already carries them into the wheel.
+#
+# Do not add a `force-include` for them: hatchling would then add each
+# file twice and fail with "A second file is being added to the wheel
+# archive at the same path".
+[tool.hatch.build]
+artifacts = ["ghostcom/driver/**"]

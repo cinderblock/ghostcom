@@ -226,6 +226,123 @@ jobs:
   #    compile against the `unsupported` backend and exit with a clear
   #    message at runtime. This is what stops Windows-only code leaking
   #    into the platform-neutral layers.
+  # ── Python binding. Pure ctypes, so there is nothing to compile —
+  #    "building" is importing it, which runs the wire-struct size
+  #    assertions in _wire.py and fails loudly on protocol drift. The
+  #    wheel is built here too so the artifact is publish-shaped.
+  build-python:
+    name: Python binding
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          # Lowest version the package claims to support, so a syntax or
+          # typing feature newer than requires-python fails here rather
+          # than in a user's environment.
+          python-version: "3.9"
+
+      - name: Import check (runs the struct size assertions)
+        working-directory: python
+        run: python -c "import ghostcom; print('ghostcom', ghostcom.__version__, 'import OK')"
+
+      - name: Build wheel + sdist
+        working-directory: python
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      # A pure wheel must be py3-none-any. If this ever changes it means
+      # a compiled extension crept in, which would reintroduce the
+      # Python-version x ABI x arch build matrix the binding exists to
+      # avoid.
+      - name: Assert the wheel is pure and universal
+        shell: pwsh
+        working-directory: python
+        run: |
+          $wheels = Get-ChildItem dist -Filter *.whl
+          if ($wheels.Count -ne 1) { throw "expected exactly one wheel, got $($wheels.Count)" }
+          $name = $wheels[0].Name
+          Write-Host "wheel: $name"
+          if ($name -notmatch 'py3-none-any\.whl$') {
+              throw "wheel is not pure/universal ($name) - a compiled extension has crept in"
+          }
+
+      - name: Upload Python artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostcom-python
+          path: python/dist/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+  # ── Go binding. No cgo and no module dependencies, so the useful
+  #    check is that it builds for every target we claim. GOFLAGS pins
+  #    CGO_ENABLED=0 so an accidental cgo dependency fails here.
+  build-go:
+    name: Go binding
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          # No cache-dependency-path: the module has no dependencies, so
+          # there is no go.sum to key a cache on. Pointing at a missing
+          # file fails the step.
+          cache: false
+
+      - name: Vet
+        working-directory: go
+        run: go vet ./...
+
+      # Building the command also runs the package's init(), which
+      # asserts every wire struct's size against the driver protocol.
+      - name: Build CLI (windows/amd64)
+        working-directory: go
+        run: go build -o ghostcom.exe ./cmd/ghostcom
+
+      - name: Assert the module has no dependencies
+        shell: pwsh
+        working-directory: go
+        run: |
+          # `go list -m all` prints the main module plus every
+          # requirement. More than one line means a dependency appeared,
+          # which the binding deliberately does without.
+          $mods = (go list -m all) -split "`n" | Where-Object { $_ -ne '' }
+          $mods | ForEach-Object { Write-Host "  $_" }
+          if ($mods.Count -ne 1) {
+              throw "expected a dependency-free module, got $($mods.Count) entries"
+          }
+
+      - name: Cross-build every claimed target
+        working-directory: go
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${t%/*}" GOARCH="${t#*/}" go build ./...
+            echo "  OK $t"
+          done
+
+      - name: Upload Go CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostcom-go-cli-windows-x64
+          path: go/ghostcom.exe
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
   check-rust-portability:
     name: Rust crate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
