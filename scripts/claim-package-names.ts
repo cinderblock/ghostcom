@@ -73,9 +73,11 @@ type Availability = "available" | "taken" | "unknown";
  * a point-in-time answer — the registry itself remains the real gate,
  * and will reject a duplicate.
  *
- * npm is queried through the npm client rather than a plain HTTP call:
- * some networks block direct requests to registry.npmjs.org while the
- * client (which honours proxy config) still works.
+ * npm is queried through the npm client rather than a plain HTTP call.
+ * The client honours whatever proxy, registry override and CA config
+ * the machine already has, so it answers correctly in environments
+ * where a bare HTTP request does not — agent sandboxes and corporate
+ * proxies both do this. It is the more robust of the two regardless.
  */
 function checkNpm(): Availability {
   const r = spawnSync("npm", ["view", "ghostcom", "version"], {
