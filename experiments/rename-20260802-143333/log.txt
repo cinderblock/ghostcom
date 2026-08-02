@@ -1,0 +1,64 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20260802143333
+Username: NOOOK\camer
+RunAs User: NOOOK\camer
+Configuration Name: 
+Machine: NOOOK (Microsoft Windows NT 10.0.26200.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File scripts\experiment-rename.ps1
+Process ID: 30496
+PSVersion: 5.1.26100.8972
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.8972
+BuildVersion: 10.0.26100.8972
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+GhostCOM rename experiment (Experiment 0)
+=========================================
+Run directory : C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260802-143333
+Helper script : C:\Users\camer\git\Personal Projects\node-null\scripts\experiment-rename-helper.ts
+
+Preflight:
+  driver available (version: 0.1.0)
+  no existing GhostCOM port at COM54
+
+  ComDB currently claims: 3, 4, 5, 7, 8
+
+Step 1. Creating COM54...
+  created: portNumber=54, companionIndex=54
+
+Step 1b. Waiting for PnP to finish enumerating the PDO...
+  PDO is live after 2.07s.
+    InstanceId   : GCOM\COMPORT\1&431A56F&1&54
+    FriendlyName : GhostCOM Virtual Serial Port (COM54)
+    PortName     : COM54
+    Status       : OK
+
+Step 2. Capturing BEFORE state...
+[before] capturing state...
+  wrote C:\Users\camer\git\Personal Projects\node-null\experiments\rename-20260802-143333\before.json
+
+Step 3. Rename COM54 in Device Manager.
+
+  1. Open Device Manager  (devmgmt.msc)
+  2. Expand 'Ports (COM & LPT)'
+  3. Right-click 'GhostCOM Virtual Serial Port (COM54)' -> Properties
+  4. Port Settings tab -> Advanced...
+  5. Change 'COM Port Number' -> pick a number NOT in the ComDB list above,
+     and not in any 'in use' entry the dropdown shows
+  6. OK, OK
+
+  While you're there, for Q4: also try picking a number the
+  dropdown marks 'in use' by another driver, and note what
+  msports does (refuses in UI / warns / allows).
+
+PS>TerminatingError(): "The pipeline has been stopped."
+Destroying port (companionIndex=54)...
+  destroyed.
+**********************
+Windows PowerShell transcript end
+End time: 20260802143908
+**********************

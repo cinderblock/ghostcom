@@ -257,6 +257,27 @@ stderr), so `ghostcom --number 53 > capture.bin` records exactly what
 the external application sent. See
 [`rust/README.md`](rust/README.md).
 
+### Choosing the COM number
+
+The COM number is fixed when the port is created — `createPort({
+portNumber: N })`, or `--number` / `--port-number` in the CLIs. Omit it
+and the driver picks the lowest free number.
+
+**A port cannot be renumbered afterwards.** There is no rename API, and
+GhostCOM ports have no **Port Settings** tab in Device Manager, so no
+Advanced → COM Port Number dialog either. That is a consequence of the
+null-service PDO design — the Port Settings page comes from the Ports
+class installer, which doesn't attach it to a device with no function
+driver. (The same reason the General tab says *"No drivers are installed
+for this device"*, which is expected, not a fault.) To change a number,
+destroy the port and create a new one.
+
+This isn't planned, simply because nobody has needed it — but it is a
+real gap, so **please open an issue** if you want renumbering, whether as
+an API/CLI operation, as Device Manager support, or both. Design notes
+and measured evidence are in
+[`plans/com-number-decoupling.md`](plans/com-number-decoupling.md).
+
 ## Driver distribution
 
 **The driver is installed once per machine, and no binding bundles it.**

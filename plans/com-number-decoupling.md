@@ -1,7 +1,75 @@
 # COM-Number Decoupling
 
-**Status:** Planned — not yet implemented. Depends on a prerequisite
-verification experiment (see "Experiment 0" below) before coding starts.
+**Status: DEFERRED — not planned (2026-08-02).** Not rejected as bad
+design; deferred because the problem it solves turned out to be
+unreachable. The design below is kept intact as the reference for
+anyone who picks this up. See "Why this is deferred" immediately below
+before reading further — several statements in the Motivation section
+are now known to be wrong.
+
+## Why this is deferred
+
+**The Device Manager rename path does not exist for our ports.**
+
+The Motivation section below asserts the three-way match "breaks the
+moment a user changes the COM number via Device Manager → Advanced →
+COM Port Number". A user cannot do that. Our PDO has no **Port
+Settings** tab, so there is no Advanced button and no COM-number
+selector. Verified 2026-08-02 on a live COM54:
+
+| Device | `Service` | Port Settings tab |
+|---|---|---|
+| FTDI COM3 | `FTSER2K` | yes |
+| GhostCOM COM54 | *(empty)* | **no** |
+
+Device Manager reports *"No drivers are installed for this device"* —
+the expected consequence of the null-service raw PDO that
+`ghostcom-port.inf` deliberately installs. The Port Settings page comes
+from `MsPorts.Dll,PortsClassInstaller`, registered class-wide for all of
+Ports; it is **not** a per-device registration our INF is missing (FTDI
+declares no `EnumPropPages32` either, and the class-level value is
+empty). msports simply declines to add the page to a device with no
+function driver.
+
+So the "footgun" motivating this work is not latent — it is gated shut.
+Nothing a user does in Device Manager can trigger the divergence.
+
+**Decision: renaming is not a feature we're pursuing.** COM numbers are
+chosen at port creation, which already works in every binding. Changing
+one means destroy and recreate. If demand appears, we welcome an issue
+for an API/CLI rename, for Device Manager support, or both.
+
+**Why not just add the API rename anyway** — it was considered and is a
+reasonable design (it would delete the riskiest part of the plan below,
+since a rename we initiate needs no `CmRegisterCallbackEx` to observe
+it). It is deferred only because no one has asked for it, and creation-
+time selection covers the dominant need ("give me COM3, my app hardcodes
+COM3").
+
+**If someone implements this, read these first:**
+
+- Opening the Device Manager path means shipping the Port Settings page,
+  which also exposes Bits per second / Data bits / Parity / Stop bits /
+  Flow control. For a null-service PDO those write registry defaults that
+  `serial.sys` would consume, and there is no `serial.sys` here — six
+  inert controls next to one that works. A custom property page showing
+  only the COM number may be the better shape.
+- Whether the page can be forced on with a per-device
+  `EnumPropPages32 = "MsPorts.dll,SerialPortPropPageProvider"` is
+  **untested**. `msports.dll` does export `SerialPortPropPageProvider`.
+  If that works it is one `AddReg` line in `ghostcom-port.inf`; if it
+  needs a real function driver, it is a much larger architectural change.
+  That single test is the cheapest next step.
+- `ComDBClaimPort` / `ComDBReleasePort` live in `msports.dll` and are
+  **userspace-only** — the kernel cannot call them. Any rename must
+  release the old number and claim the new one, so that bookkeeping has
+  to live in the bindings. `scripts/clean-ghostcom.ps1` has working
+  P/Invoke for the ComDB API to copy from.
+- Experiment 0 below was written for the Device Manager path and was
+  never completed. If the rename is API-initiated instead, the
+  experiment shrinks to "when *we* write `PortName`, what else reacts?"
+  — no human, no Device Manager, runnable in CI. Tooling for it exists
+  at `scripts/experiment-rename.ps1` and is working as of 2026-08-02.
 
 ## Motivation
 

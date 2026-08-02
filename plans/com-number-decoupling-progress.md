@@ -1,14 +1,38 @@
 # COM-Number Decoupling -- Progress
 
-**Status:** Investigation in progress. Design exists, experiment tooling
-exists and is now **fixed and verified against a live driver**. The
-first empirical run was inconclusive; its cause has since been
-re-diagnosed (see "What the first run told us" -- the original write-up
-was wrong). Experiment 0 is unblocked and needs one interactive run.
+**Status: CLOSED (2026-08-02). Deferred, not planned.** No further work
+is queued. This document is kept as the record of how the question was
+answered.
 
-**Immediate next action:** run `scripts\experiment-rename.ps1` from an
-elevated shell. It needs an operator at the keyboard for the Device
-Manager rename in the middle. Nothing else is blocking.
+**The answer, in one line:** the Device Manager rename path this whole
+investigation was built around **does not exist for our ports**, so the
+divergence it was meant to fix cannot be triggered by a user.
+
+Our PDO has no **Port Settings** tab -- no Advanced button, no COM-number
+selector -- because it is a null-service raw PDO and msports declines to
+attach its property page to a device with no function driver. Confirmed
+against a live COM54 alongside a working FTDI port for contrast. Details
+and the implications for anyone reviving this are in the parent design,
+`plans/com-number-decoupling.md`, under "Why this is deferred".
+
+**Decision:** renaming is not a feature we're pursuing. COM numbers are
+picked at creation, which already works everywhere; changing one means
+destroy and recreate. Issues are welcome from anyone who wants an
+API/CLI rename, Device Manager support, or both.
+
+**Experiment 0 was never completed** and no longer blocks anything. Its
+tooling works and is parked, not deleted -- see "What we've built".
+
+**What did come out of this investigation** (all committed):
+
+- `scripts/clean-ghostcom.ps1` -- diagnoses and clears leaked GhostCOM
+  state. Written along the way; useful independently of this plan.
+- A real bug found and filed: a clean port destroy leaks a PnP devnode
+  and permanently burns a COM number. See ISSUES.md.
+- Two silent tooling breakages fixed (helper import path, PnP instance-ID
+  matching) and one arg-forwarding bug in `scripts/build.ts`.
+- A corrected diagnosis of the April experiment run, which had been
+  written up wrongly.
 
 **Parent design:** `plans/com-number-decoupling.md`. That doc stays the
 design; this one is a rolling status of "need / can / want" and
@@ -29,11 +53,16 @@ Today the driver forces three numbers to agree at port creation:
    `PortName` under the PDO's Device Parameters. Forced equal to
    InternalId at create via the v0.48 PnP preprocess hook.
 
-The three-way agreement holds at creation and breaks the instant the
-user opens Device Manager -> Ports -> GhostCOM -> Advanced -> COM Port
-Number and changes it. msports rewrites `PortName` and ComDB; nothing
-observes that write and propagates it, so our SERIALCOMM entry,
+The three-way agreement holds at creation and was believed to break the
+instant the user opens Device Manager -> Ports -> GhostCOM -> Advanced ->
+COM Port Number and changes it: msports rewrites `PortName` and ComDB,
+nothing observes that write and propagates it, so our SERIALCOMM entry,
 `\DosDevices\COM<N>` symlink, and the FriendlyName diverge.
+
+> **That premise is false.** There is no Advanced dialog on our ports --
+> no Port Settings tab at all. The mechanism described above is real, but
+> nothing in Device Manager can invoke it. See the status block at the
+> top of this file.
 
 The user's framing for this investigation:
 
@@ -47,10 +76,22 @@ The user's framing for this investigation:
 
 ## Need -- is it a real problem?
 
-**Preliminary: yes, but severity is unmeasured.**
+**Answered: no, not by the route this plan assumed.**
 
-The failure mode is latent until a user touches the Advanced dialog.
-Our test suite never has. But:
+The failure mode requires someone to change `PortName`. The Advanced
+dialog -- the only route a normal user has -- does not exist on our
+devices, so the divergence is unreachable in ordinary use. That is why
+it has never been observed despite the port having shipped for months.
+
+It is not strictly *impossible*: anything that writes `PortName`
+directly (a third-party tool, `Set-PnpDevice`, a hand registry edit)
+would still desync us, silently. That residual risk is accepted and
+recorded here rather than engineered against. If it ever bites, the
+cheap mitigation is to re-read `PortName` in `listPorts()` / attach and
+reconcile lazily -- no kernel callback required.
+
+The original argument for "yes", preserved because it is what a future
+reader will re-derive:
 
 - We ship as a developer-facing package. Developers routinely rename
   COM ports to keep mental maps stable across hardware swaps.
@@ -61,16 +102,16 @@ Our test suite never has. But:
 - The v0.48 pre-write work was spent specifically to make
   creation-time naming match. Investment already says we care.
 
-A confirming empirical test is pending the experiment unblock: create
-port, rename via Device Manager, try to open both `\\.\COM<old>` and
-`\\.\COM<new>`. If they hit different endpoints (or one errors), the
-bug is directly observable and "need" flips to a solid yes.
+The planned confirming test -- create, rename in Device Manager, then
+open both `\\.\COM<old>` and `\\.\COM<new>` -- could not be run, because
+step two is impossible.
 
 ---
 
 ## Can -- is it feasible?
 
-**Preliminary: yes, but the shape depends on Experiment 0's answers.**
+**Answered: yes, and cheaper than this document originally assumed --
+but only if the rename is API-initiated.**
 
 The parent plan's mirroring architecture (`CmRegisterCallbackEx` on
 the PDO's Device Parameters key, `PASSIVE_LEVEL` work item rewriting
@@ -82,29 +123,39 @@ from first principles. Known kernel risks, flagged in the parent:
 - Callback cookie lifecycle vs. driver unload.
 - Rename-storm coalescing.
 
-**Experiment 0 can still flip the architecture.** If msports turns out
-to rewrite SERIALCOMM or `\DosDevices\COM<N>` for our null-service PDO
-on its own (contrary to our prediction), the driver should *yield*
-those artifacts rather than fight for them. Different code path,
-different risk profile. That is the whole reason the experiment runs
-before any kernel changes.
+**All three of those risks exist only to observe someone else's write.**
+If we initiate the rename ourselves through an API/CLI, there is nothing
+to observe: no `CmRegisterCallbackEx`, no cookie lifecycle, no storm
+coalescing. The kernel side reduces to a rename IOCTL that swaps the
+symlink, rewrites SERIALCOMM, and signals. That is a substantially
+smaller and safer change than the design in the parent plan.
+
+One constraint discovered while building `clean-ghostcom.ps1`:
+`ComDBClaimPort` / `ComDBReleasePort` live in `msports.dll` and are
+userspace-only. A rename must release the old number and claim the new
+one, so that half has to live in the bindings regardless. Working
+P/Invoke for it exists in `scripts/clean-ghostcom.ps1`.
 
 ---
 
 ## Want -- is it the right priority now?
 
-**Held open.** Depends on:
+**Answered: no. Deferred, and documented as such.**
 
-- The "Need" answer coming back as a confirmed observable failure.
-- Whether the driver reaches stable 23/23 tests and stays there long
-  enough to take on a protocol-breaking change.
-- Competing priorities (zombie lifecycle already documented in
-  ISSUES.md; Unix backends in `plans/linux-macos-implementation.md`).
+With "Need" resolved to "unreachable by ordinary use", the case for
+spending a protocol break and an IOCTL/TS API rewrite on it collapses.
+Renumbering an existing port is not a demonstrated user need; picking
+the number at creation is, and that already works in all four bindings.
 
-The parent plan bumps IOCTL major 1 -> 2 and TS API 0.1.0 -> 0.2.0 --
-a breaking-change bookmark. That argues for either doing it now
-(before downstream consumers exist) or deferring until it ships with
-a larger v1.0 cut. Mid-way release timing is the worst option.
+The decision is to **document that renaming is not supported and invite
+issues** from anyone who wants it -- API/CLI, Device Manager, or both.
+That keeps the door open without paying for a feature nobody has asked
+for.
+
+Note that the parent plan's breaking-change bookmark (IOCTL major 1 -> 2,
+TS API 0.1.0 -> 0.2.0) is *also* deferred by this. If a rename lands
+later it should ride along with a larger v1.0 cut rather than break the
+protocol on its own -- mid-way release timing remains the worst option.
 
 ---
 
@@ -332,36 +383,29 @@ step 2 onwards.
    Recorded in ATTEMPTS.md. Two experiment-tooling bugs were fixed at
    the same time; without those fixes a re-run would have failed again
    for reasons unrelated to the driver.
-2. **Re-run `scripts\experiment-rename.ps1`** -- *this is the current
-   step, and it needs an operator.* From an **elevated** shell:
-   ```
-   powershell -ExecutionPolicy Bypass -File scripts\experiment-rename.ps1
-   ```
-   The script pauses at Step 3 and waits for a manual Device Manager
-   rename (Ports -> GhostCOM Virtual Serial Port (COM54) -> Properties
-   -> Port Settings -> Advanced -> COM Port Number). This cannot be
-   automated away: the Advanced dialog is an msports.dll property page
-   in an MMC snap-in with no scriptable surface, and driving the
-   registry directly would bypass msports -- which is precisely the
-   component under test.
-
-   While in the dialog, also do the **Q4** probe: attempt a rename to a
-   number the dropdown marks "in use" and note whether msports refuses,
-   warns, or allows it.
-3. **Capture Q1-Q4 answers.** `diff.txt`, `pnp-events.json`, and the
-   on-screen headline are the deliverable. Commit the experiment
-   directory (or a summary of it) as evidence.
-4. **Decision point.** Re-read parent plan's "Risks & open questions"
-   against the captured evidence. Adjust execution order if Risk 1
-   (mirroring invalidated) or Risk 6 (ComDB auto-assignment) flipped.
-5. **If design still holds:** proceed with parent plan's steps 2-3
-   (kernel split of InternalId/ComNumber, registry callback,
-   work-item mirroring) behind the current IOCTL protocol. Steps 4-8
-   (protocol bump, addon rewrite, TS API change, rename test, version
-   cut) are a separate later PR cluster.
-6. **Update this document** after each decision point. The intent is
-   that reading this file gives the next session a correct picture
-   of state without re-deriving it from shell scrollback.
+2. ~~**Re-run `scripts\experiment-rename.ps1`.**~~ **ATTEMPTED AND
+   ABANDONED 2026-08-02.** The run got as far as creating COM54 and
+   taking the BEFORE snapshot (`experiments/rename-20260802-143333/`,
+   `before.json` only -- there is no `after.json` because the operator
+   correctly aborted). It stopped at Step 3 for the reason this whole
+   plan is now deferred: **the GhostCOM Properties dialog has no Port
+   Settings tab**, so there is no Advanced button and no rename to
+   perform. The instruction in this document to click through
+   "Properties -> Port Settings -> Advanced" was wrong; the premise had
+   been carried from the design doc without ever being verified against
+   a real device.
+3. ~~Capture Q1-Q4.~~ **Not possible via Device Manager.** Q1-Q4 remain
+   unanswered and are only worth answering if someone implements an
+   API-initiated rename, in which case they can be answered
+   automatically -- see the parent plan.
+4. ~~Decision point.~~ **Made 2026-08-02: defer.** Renaming is not a
+   feature we are pursuing. Document it, welcome issues.
+5. ~~Proceed with parent plan steps 2-3.~~ **Not scheduled.**
+6. **Remaining work: documentation only** -- README note that COM
+   numbers are creation-time, ISSUES.md entry recording the limitation
+   and inviting issues, ATTEMPTS.md entry so no future session
+   re-derives the missing Port Settings tab. All done as of the commit
+   that closed this plan.
 
 ---
 

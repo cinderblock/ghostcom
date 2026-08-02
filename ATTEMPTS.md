@@ -1386,3 +1386,62 @@ uploads. Findings already explained by an ISSUES.md entry are tagged and
 explicitly do *not* prompt for a bug report — a script that nags about
 known behaviour teaches people to ignore it, and then the genuinely new
 report never arrives.
+
+## 2026-08-02 — There is no "Port Settings" tab on GhostCOM ports
+
+**Do not go looking for the Advanced → COM Port Number dialog. It does
+not exist for our devices.** Two sessions have now assumed it does,
+because `plans/com-number-decoupling.md` was written around it.
+
+### What Device Manager actually shows
+
+Properties on "GhostCOM Virtual Serial Port (COM54)" has exactly four
+tabs — General, Driver, Details, Events. No **Port Settings**, therefore
+no **Advanced** button, therefore no COM-number selector. The General
+tab reads *"No drivers are installed for this device."*
+
+### Why
+
+| Device | `Service` | Port Settings tab |
+|---|---|---|
+| FTDI COM3 | `FTSER2K` | yes |
+| GhostCOM COM54 | *(empty)* | **no** |
+
+Our PDO is the null-service raw PDO that `ghostcom-port.inf` installs on
+purpose (`AddService = ,0x00000002`). The Port Settings page is supplied
+by the **class installer**, `MsPorts.Dll,PortsClassInstaller`, registered
+class-wide for all of Ports — so this is *not* a per-device registration
+missing from our INF. Checked directly: FTDI's Device Parameters declare
+no `EnumPropPages32` either, and the Ports class key's own
+`EnumPropPages32` is empty. msports is simply declining to attach its
+page to a device with no function driver.
+
+"No drivers are installed for this device" is the same root cause and is
+**expected**, not a defect. The device is `Status=OK` /
+`CM_PROB_NONE` and works fine.
+
+### Consequences
+
+- The `plans/com-number-decoupling.md` premise — "the match breaks the
+  moment a user changes the COM number via Device Manager" — is false. A
+  user cannot. That plan is now **deferred**; see its "Why this is
+  deferred" section.
+- Experiment 0 cannot be run as written. The 2026-08-02 attempt got as
+  far as `before.json` and was correctly aborted
+  (`experiments/rename-20260802-143333/`).
+
+### Untested, and the cheapest next step if this is ever revived
+
+Whether a per-device
+`EnumPropPages32 = "MsPorts.dll,SerialPortPropPageProvider"` under the
+PDO's Device Parameters would force the page on anyway. `msports.dll`
+does export `SerialPortPropPageProvider` (verified via `GetProcAddress`).
+If it works it is one `AddReg` line; if it needs a real function driver
+it is a large architectural change. One registry value on a live test
+devnode answers it — no rebuild, instantly reversible.
+
+Note that even if it works, the page also exposes Bits per second / Data
+bits / Parity / Stop bits / Flow control, which for a null-service PDO
+write registry defaults `serial.sys` would consume — and there is no
+`serial.sys` here. Six inert controls beside one that works. A custom
+property page showing only the COM number is probably the better shape.

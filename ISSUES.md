@@ -149,6 +149,36 @@
   doesn't work. Must use `devcon remove` instead. Should document this clearly and
   provide a helper command/script.
 
+## Known Limitations (not bugs, not currently planned)
+
+- **A port's COM number cannot be changed after it is created.** Pick it at
+  creation (`createPort({ portNumber: N })`, or `--port-number` in the CLIs);
+  to change it, destroy the port and create a new one.
+
+  There is also **no Device Manager route**: GhostCOM ports have no
+  **Port Settings** tab, so no Advanced dialog and no COM-number selector.
+  That follows from the null-service raw PDO `ghostcom-port.inf` installs —
+  the Port Settings page comes from `MsPorts.Dll,PortsClassInstaller`, and
+  msports declines to attach it to a device with no function driver. It is
+  not a missing registration in our INF; a working FTDI port declares no
+  `EnumPropPages32` either. Device Manager showing *"No drivers are
+  installed for this device"* on the General tab is the same root cause,
+  and is expected rather than broken.
+
+  Not planned, because renumbering an existing port has not been a
+  demonstrated need while creation-time selection has. **Issues are welcome**
+  if you want it — as an API/CLI operation, as Device Manager support, or
+  both. Design notes, the measured evidence, and the traps to avoid are in
+  [`plans/com-number-decoupling.md`](plans/com-number-decoupling.md) under
+  "Why this is deferred"; working experiment tooling is parked at
+  `scripts/experiment-rename.ps1`.
+
+  Caveat worth knowing: because nothing watches `PortName`, anything that
+  rewrites it directly (a third-party tool, `Set-PnpDevice`, a manual
+  registry edit) *will* silently desync our symlink and SERIALCOMM entry
+  from what Windows reports. Unreachable through normal use, accepted, not
+  defended against.
+
 - [ ] **Duplicate PnP device nodes**: `devcon install` sometimes creates a second
   device node (e.g., `ROOT\SYSTEM\0001` and `ROOT\SYSTEM\0002`) when one already
   exists. The second fails with `STATUS_OBJECT_NAME_COLLISION` because
