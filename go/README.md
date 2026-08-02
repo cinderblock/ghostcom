@@ -101,6 +101,7 @@ ghostcom version                  # driver and protocol version
 ghostcom list                     # active virtual ports
 ghostcom create [--number N]      # create a port
 ghostcom destroy <companion-idx>  # tear one down
+ghostcom install-driver --from DIR  # install the driver (needs Admin)
 ghostcom [--number N]             # create a port, then pipe bytes through
 ```
 

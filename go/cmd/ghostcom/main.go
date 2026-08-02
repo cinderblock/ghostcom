@@ -9,6 +9,7 @@
 //	ghostcom list                     active virtual ports
 //	ghostcom create [--number N]      create a port
 //	ghostcom destroy <companion-idx>  tear one down
+//	ghostcom install-driver           install the driver from a local copy
 //	ghostcom                          create a port and pipe bytes through
 //
 // Status output goes to stderr, so stdout carries port bytes and
@@ -23,6 +24,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,6 +66,8 @@ func run() int {
 			return cmdCreate(args[1:])
 		case "destroy":
 			return cmdDestroy(args[1:])
+		case "install-driver":
+			return cmdInstallDriver(args[1:])
 		case "help", "-h", "--help":
 			usage()
 			return exitOK
@@ -81,6 +86,7 @@ Usage:
   ghostcom list                      list active virtual ports
   ghostcom create [--number N]       create a virtual COM port and exit
   ghostcom destroy <companion-index> destroy a port
+  ghostcom install-driver [--from DIR]  install the kernel driver
 
 Options (passthrough):
   --number N       port number to create (0 auto-assigns)
@@ -206,6 +212,63 @@ func cmdDestroy(args []string) int {
 		return fail(err)
 	}
 	fmt.Printf("Destroyed companion index %d\n", idx)
+	return exitOK
+}
+
+// cmdInstallDriver hands the driver package to pnputil.
+//
+// No elevation is attempted: silently re-launching elevated from a CLI
+// is worse than telling the user what to run. pnputil reports access
+// denied clearly enough, so the failure path only adds the context it
+// lacks.
+//
+// Takes a path rather than downloading. A tool that fetches a kernel
+// driver over the network and installs it is a supply-chain surface
+// worth being deliberate about, and today's builds are test-signed and
+// would not load anyway.
+func cmdInstallDriver(args []string) int {
+	fs := flag.NewFlagSet("install-driver", flag.ExitOnError)
+	from := fs.String("from", "", "directory holding ghostcom.inf")
+	fs.Parse(args)
+
+	if !ghostcom.Supported {
+		errf("%v", ghostcom.ErrUnsupportedPlatform)
+		return exitUnsupported
+	}
+
+	dir := *from
+	if dir == "" {
+		dir = os.Getenv("GHOSTCOM_DRIVER_PATH")
+	}
+	if dir == "" {
+		errf("no driver directory given.")
+		fmt.Fprintln(os.Stderr,
+			"Pass --from <dir>, or set GHOSTCOM_DRIVER_PATH, pointing at an\n"+
+				"unpacked ghostcom-driver-<version>-<arch>.zip from the GitHub Release.")
+		return exitFail
+	}
+
+	inf := filepath.Join(dir, "ghostcom.inf")
+	if st, err := os.Stat(inf); err != nil || st.IsDir() {
+		errf("no ghostcom.inf in %s", dir)
+		return exitFail
+	}
+
+	fmt.Printf("Installing driver from %s\n", inf)
+	fmt.Println("(requires an elevated prompt)")
+	fmt.Println()
+
+	cmd := exec.Command("pnputil", "/add-driver", inf, "/install")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr,
+			"\npnputil failed (%v).\n\nMost likely:\n"+
+				"  - not running as Administrator\n"+
+				"  - the driver is test-signed and this machine lacks test signing:\n"+
+				"      bcdedit /set testsigning on   (reboot required)\n", err)
+		return exitFail
+	}
+	fmt.Println("\nDriver installed. Check with: ghostcom status")
 	return exitOK
 }
 

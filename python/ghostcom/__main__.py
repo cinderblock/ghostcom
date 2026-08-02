@@ -9,6 +9,7 @@ transfer between bindings.
     ghostcom list                     active virtual ports
     ghostcom create [--number N]      create a port
     ghostcom destroy <companion-idx>  tear one down
+    ghostcom install-driver           install the driver from a local copy
     ghostcom                          create a port and pipe bytes through
 
 Status output goes to stderr, so stdout carries port bytes and nothing
@@ -138,6 +139,58 @@ def cmd_destroy(args) -> int:
         control.destroy_port(args.companion_index)
     print(f"Destroyed companion index {args.companion_index}")
     return EXIT_OK
+
+
+def cmd_install_driver(args) -> int:
+    """Hand the driver package to pnputil.
+
+    No elevation is attempted: silently re-launching elevated from a CLI
+    is worse than telling the user what to run. pnputil reports access
+    denied clearly enough, so the failure path only adds the context it
+    lacks.
+
+    Takes a path rather than downloading. A tool that fetches a kernel
+    driver over the network and installs it is a supply-chain surface
+    worth being deliberate about, and today's builds are test-signed and
+    would not load anyway.
+    """
+    if not SUPPORTED:
+        raise UnsupportedPlatform("GhostCOM requires Windows")
+
+    import os
+    import subprocess
+
+    directory = args.from_dir or os.environ.get("GHOSTCOM_DRIVER_PATH")
+    if not directory:
+        print(
+            "ghostcom: no driver directory given.\n"
+            "Pass --from <dir>, or set GHOSTCOM_DRIVER_PATH, pointing at an\n"
+            "unpacked ghostcom-driver-<version>-<arch>.zip from the GitHub Release.",
+            file=sys.stderr,
+        )
+        return EXIT_FAIL
+
+    inf = os.path.join(directory, "ghostcom.inf")
+    if not os.path.isfile(inf):
+        print(f"ghostcom: no ghostcom.inf in {directory}", file=sys.stderr)
+        return EXIT_FAIL
+
+    print(f"Installing driver from {inf}")
+    print("(requires an elevated prompt)\n")
+    result = subprocess.run(["pnputil", "/add-driver", inf, "/install"])
+    if result.returncode == 0:
+        print("\nDriver installed. Check with: ghostcom status")
+        return EXIT_OK
+
+    print(
+        f"\npnputil failed (exit {result.returncode}).\n\n"
+        "Most likely:\n"
+        "  - not running as Administrator\n"
+        "  - the driver is test-signed and this machine lacks test signing:\n"
+        "      bcdedit /set testsigning on   (reboot required)",
+        file=sys.stderr,
+    )
+    return EXIT_FAIL
 
 
 def cmd_passthrough(args) -> int:
@@ -331,6 +384,14 @@ def build_parser() -> argparse.ArgumentParser:
     destroy = sub.add_parser("destroy", help="destroy a port by companion index")
     destroy.add_argument("companion_index", type=int)
 
+    install = sub.add_parser(
+        "install-driver", help="install the kernel driver from a local copy"
+    )
+    install.add_argument(
+        "--from", dest="from_dir", metavar="DIR",
+        help="directory holding ghostcom.inf; defaults to GHOSTCOM_DRIVER_PATH",
+    )
+
     return parser
 
 
@@ -340,6 +401,7 @@ _COMMANDS = {
     "list": cmd_list,
     "create": cmd_create,
     "destroy": cmd_destroy,
+    "install-driver": cmd_install_driver,
 }
 
 

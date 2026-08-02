@@ -1,9 +1,8 @@
 //! `ghostcom` — a small CLI for trying GhostCOM by hand.
 //!
-//! Phase 1 of `plans/rust-cli.md`: control-device operations. The
-//! default byte-passthrough mode and the framed/signal modes land in
-//! later phases; `Passthrough` below is wired up but reports that it is
-//! not implemented yet rather than pretending.
+//! Covers the driver's full surface: control operations, byte
+//! passthrough (the default with no subcommand), signal watching, and
+//! installing the driver from a local copy.
 //!
 //! Builds on every platform. Off Windows it runs and exits with a clear
 //! message, because the driver is Windows-only today.
@@ -91,6 +90,19 @@ enum Command {
         /// Companion index, as shown by `ghostcom list`.
         companion_index: u32,
     },
+    /// Install the kernel driver from a local copy.
+    ///
+    /// Requires an elevated (Administrator) prompt. Deliberately takes
+    /// a path rather than downloading: a library that fetches a kernel
+    /// driver over the network and installs it is a supply-chain
+    /// surface worth being slow about, and today's builds are
+    /// test-signed and would not load anyway.
+    InstallDriver {
+        /// Directory holding ghostcom.inf. Defaults to whatever
+        /// `GHOSTCOM_DRIVER_PATH` or a source checkout provides.
+        #[arg(long, value_name = "DIR")]
+        from: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -102,6 +114,7 @@ fn main() -> ExitCode {
         Some(Command::List) => cmd_list(),
         Some(Command::Create { number }) => cmd_create(number),
         Some(Command::Destroy { companion_index }) => cmd_destroy(companion_index),
+        Some(Command::InstallDriver { from }) => cmd_install_driver(from),
         None => cmd_passthrough(&cli),
     };
 
@@ -195,6 +208,77 @@ fn cmd_destroy(companion_index: u32) -> Result<(), Error> {
     control.destroy_port(companion_index)?;
     println!("Destroyed companion index {companion_index}");
     Ok(())
+}
+
+/// Hand the driver package to pnputil.
+///
+/// No elevation is attempted: silently re-launching elevated from a CLI
+/// is worse than telling the user what to run. pnputil reports access
+/// denied clearly enough, so the failure path only adds the context it
+/// lacks.
+///
+/// Takes a path rather than downloading. A tool that fetches a kernel
+/// driver over the network and installs it is a supply-chain surface
+/// worth being deliberate about, and today's builds are test-signed and
+/// would not load anyway.
+fn cmd_install_driver(from: Option<String>) -> Result<(), Error> {
+    if !ghostcom::SUPPORTED {
+        return Err(Error::UnsupportedPlatform);
+    }
+
+    let dir = from
+        .or_else(|| std::env::var("GHOSTCOM_DRIVER_PATH").ok())
+        .ok_or_else(|| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                concat!(
+                    "no driver directory given.\n",
+                    "Pass --from <dir>, or set GHOSTCOM_DRIVER_PATH, pointing at an\n",
+                    "unpacked ghostcom-driver-<version>-<arch>.zip from the GitHub Release."
+                ),
+            ))
+        })?;
+
+    let inf = std::path::Path::new(&dir).join("ghostcom.inf");
+    if !inf.is_file() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no ghostcom.inf in {dir}"),
+        )));
+    }
+
+    println!("Installing driver from {}", inf.display());
+    println!("(requires an elevated prompt)
+");
+
+    let status = std::process::Command::new("pnputil")
+        .args(["/add-driver", &inf.to_string_lossy(), "/install"])
+        .status()
+        .map_err(Error::Io)?;
+
+    if status.success() {
+        println!("
+Driver installed. Check with: ghostcom status");
+        return Ok(());
+    }
+
+    eprintln!(
+        concat!(
+            "
+pnputil failed (exit {:?}).
+
+",
+            "Most likely:
+",
+            "  - not running as Administrator
+",
+            "  - the driver is test-signed and this machine lacks test signing:
+",
+            "      bcdedit /set testsigning on   (reboot required)"
+        ),
+        status.code()
+    );
+    Err(Error::Io(std::io::Error::other("pnputil failed")))
 }
 
 /// Byte-for-byte passthrough: stdin → port, port → stdout.

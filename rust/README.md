@@ -43,6 +43,7 @@ ghostcom version                  # driver and protocol version
 ghostcom list                     # active virtual ports
 ghostcom create [--number N]      # create a port (0 = auto-assign)
 ghostcom destroy <companion-idx>  # tear one down
+ghostcom install-driver --from DIR  # install the driver (needs Admin)
 ```
 
 ```console

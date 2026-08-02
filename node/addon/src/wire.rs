@@ -204,3 +204,26 @@ pub const GCOM_CHANGED_CHARS: u32 = 0x0040;
 pub const GCOM_CHANGED_WAIT_MASK: u32 = 0x0080;
 pub const GCOM_CHANGED_COM_OPEN: u32 = 0x0100;
 pub const GCOM_CHANGED_COM_CLOSE: u32 = 0x0200;
+
+// ── Protocol sync guard ──────────────────────────────────────────
+//
+// These sizes come from the driver's C structs in
+// `driver/windows/src/ioctls.h`. If this file ever drifts from the
+// driver — a mistyped field, a missing pad, a reordered member — the
+// numbers move and the crate stops compiling, instead of every field
+// silently reading garbage at runtime.
+//
+// Compile-time on purpose: the Python and Go bindings check the same
+// invariant, but can only do it when the module is first imported.
+// Here it costs nothing and cannot be skipped.
+
+const _: () = assert!(core::mem::size_of::<GcomCreatePortRequest>() == 4);
+const _: () = assert!(core::mem::size_of::<GcomCreatePortResponse>() == 8);
+const _: () = assert!(core::mem::size_of::<GcomDestroyPortRequest>() == 4);
+const _: () = assert!(core::mem::size_of::<GcomPortInfo>() == 16);
+const _: () = assert!(core::mem::size_of::<GcomListPortsHeader>() == 4);
+const _: () = assert!(core::mem::size_of::<GcomVersionInfo>() == 12);
+const _: () = assert!(core::mem::size_of::<GcomSignalState>() == 56);
+const _: () = assert!(core::mem::size_of::<GcomSetSignals>() == 8);
+const _: () = assert!(core::mem::size_of::<GcomInjectErrors>() == 8);
+const _: () = assert!(core::mem::size_of::<GcomSetDropPolicy>() == 4);
