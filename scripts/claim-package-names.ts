@@ -61,6 +61,55 @@ Source, documentation and releases: ${REPO}
 `;
 }
 
+// ── availability ──────────────────────────────────────────────
+
+type Availability = "available" | "taken" | "unknown";
+
+/**
+ * Is `ghostcom` still free on a registry?
+ *
+ * Checked before staging so a dry run actually tells you the one thing
+ * worth knowing. Names can be claimed by anyone at any time, so this is
+ * a point-in-time answer — the registry itself remains the real gate,
+ * and will reject a duplicate.
+ *
+ * npm is queried through the npm client rather than a plain HTTP call:
+ * some networks block direct requests to registry.npmjs.org while the
+ * client (which honours proxy config) still works.
+ */
+function checkNpm(): Availability {
+  const r = spawnSync("npm", ["view", "ghostcom", "version"], {
+    encoding: "utf8",
+    shell: true,
+  });
+  if (r.status === 0) return "taken";
+  const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  if (out.includes("E404") || out.includes("404 Not Found")) return "available";
+  return "unknown";
+}
+
+/** HTTP-based check for registries with a simple JSON API. */
+async function checkHttp(url: string): Promise<Availability> {
+  try {
+    const res = await fetch(url, {
+      // crates.io rejects requests without a descriptive User-Agent.
+      headers: { "user-agent": "ghostcom-name-claim (github.com/cinderblock/ghostcom)" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status === 404) return "available";
+    if (res.ok) return "taken";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+const MARK: Record<Availability, string> = {
+  available: "AVAILABLE",
+  taken: "TAKEN",
+  unknown: "UNKNOWN (network?)",
+};
+
 function run(cmd: string, args: string[], cwd: string): boolean {
   console.log(`\n  $ ${cmd} ${args.join(" ")}   (in ${path.relative(ROOT, cwd)})`);
   if (!PUBLISH) {
@@ -143,13 +192,51 @@ console.log(
     : "Dry run. Re-run with --publish to actually claim the names.",
 );
 
+console.log("\nChecking availability of `ghostcom`:");
+const npmState = checkNpm();
+const cratesState = await checkHttp("https://crates.io/api/v1/crates/ghostcom");
+// PyPI is not claimed here, but knowing it is free confirms the pending
+// publisher route is actually open.
+const pypiState = await checkHttp("https://pypi.org/pypi/ghostcom/json");
+
+for (const [name, state] of [
+  ["npm", npmState],
+  ["crates.io", cratesState],
+  ["PyPI (informational)", pypiState],
+] as Array<[string, Availability]>) {
+  console.log(`  ${name.padEnd(22)} ${MARK[state]}`);
+}
+
+if (npmState === "taken" || cratesState === "taken") {
+  console.log(
+    "\nA name is already taken. If that is not you, the package will have to " +
+      "be\nrenamed — in the manifests, the docs, and the trusted-publisher " +
+      "config.\nIf it IS you, the name is already claimed and this script has " +
+      "nothing to do.",
+  );
+}
+
 const npmDir = stageNpm();
 const cargoDir = stageCargo();
 console.log(`\nStaged placeholders under ${path.relative(ROOT, STAGE)}/`);
 
 let ok = true;
-ok = run("npm", ["publish", "--access", "public"], npmDir) && ok;
-ok = run("cargo", ["publish", "--allow-dirty"], cargoDir) && ok;
+
+// Skip anything already taken rather than firing a publish that will be
+// rejected — a partial claim (one registry succeeded, one failed) is the
+// confusing state worth avoiding. "unknown" still attempts: the registry
+// is the real gate and will reject a duplicate.
+if (npmState === "taken") {
+  console.log("\n  skipping npm — name already taken");
+} else {
+  ok = run("npm", ["publish", "--access", "public"], npmDir) && ok;
+}
+
+if (cratesState === "taken") {
+  console.log("\n  skipping crates.io — name already taken");
+} else {
+  ok = run("cargo", ["publish", "--allow-dirty"], cargoDir) && ok;
+}
 
 console.log(`
 PyPI is intentionally skipped — it supports pending publishers, so the
