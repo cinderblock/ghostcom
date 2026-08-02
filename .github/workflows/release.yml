@@ -249,8 +249,15 @@ jobs:
   # Publishing happens HERE and nowhere else. `scripts/guard-publish.ts`
   # is wired in as the npm package's prepublishOnly hook and hard-fails
   # when CI is unset, so a `npm publish` typed on a workstation dies
-  # before it packs. The other ecosystems have no equivalent hook, so
-  # the equivalent guarantee is that the tokens only exist here.
+  # before it packs.
+  #
+  # There are NO long-lived registry tokens anywhere. All three
+  # registries use OIDC trusted publishing: the workflow's own identity
+  # is exchanged for credentials that expire almost immediately. That
+  # means nothing to store, nothing to rotate, nothing to leak — and a
+  # workstation can be wiped without touching the release path. It also
+  # means publishing is impossible from anywhere but this workflow,
+  # because the identity being trusted IS this workflow.
   #
   # Every job below targets the `release` GitHub Environment. Configure
   # that environment with required reviewers: a tag push then builds and
@@ -283,6 +290,14 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # Trusted publishing (OIDC) needs npm >= 11.5.1, which is newer
+      # than the npm bundled with Node 22. Without this the publish
+      # below falls back to looking for a token and fails.
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
       - name: Download addon artifact (x64)
         uses: actions/download-artifact@v4
         with:
@@ -301,11 +316,19 @@ jobs:
           cp LICENSE node/
           ls -R node/dist node/addon | head -40
 
+      # No NODE_AUTH_TOKEN. npm trusted publishing exchanges the
+      # workflow's OIDC token for short-lived credentials, so there is
+      # no long-lived secret to store, rotate, or leak — and a lost
+      # workstation costs nothing. Configure the trusted publisher on
+      # npmjs.com against this repo, this workflow file, and the
+      # `release` environment.
+      #
+      # Provenance is generated automatically under trusted publishing;
+      # --provenance is passed explicitly so the intent is visible in
+      # the log and the run fails loudly if it ever cannot be produced.
       - name: Publish
         working-directory: node
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-pypi:
     name: Publish to PyPI
@@ -337,12 +360,24 @@ jobs:
     environment: release
     permissions:
       contents: read
+      # crates.io trusted publishing: the OIDC token is exchanged for a
+      # short-lived registry token, so there is no CARGO_REGISTRY_TOKEN
+      # to store or rotate.
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      # Exchanges this run's OIDC identity for a token that expires
+      # almost immediately. Configure the trusted publisher on
+      # crates.io against this repo, this workflow, and the `release`
+      # environment.
+      - name: Authenticate to crates.io
+        uses: rust-lang/crates-io-auth-action@v1
+        id: crates-auth
 
       # The crate is Windows-only at runtime but must still *package* on
       # Linux; `cargo publish` verifies by building, and the unsupported
@@ -352,7 +387,7 @@ jobs:
         working-directory: rust
         run: cargo publish --locked
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 
   # Go needs no publish step: the module proxy serves whatever the tag
   # points at. Note the tag for a subdirectory module must be `go/vX.Y.Z`,

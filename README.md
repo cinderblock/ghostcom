@@ -399,24 +399,52 @@ through the same reusable workflow CI uses, then:
 | Job | Produces | Gate |
 |-----|----------|------|
 | `publish` | **Draft** GitHub Release: driver zips per arch, Go CLI, Python wheel + sdist, `SHA256SUMS.txt` | draft — you publish it |
-| `publish-npm` | `ghostcom` on npm, with `--provenance` | `release` environment |
-| `publish-pypi` | `ghostcom` on PyPI via Trusted Publishing (OIDC, no token) | `release` environment |
+| `publish-npm` | `ghostcom` on npm, with provenance | `release` environment |
+| `publish-pypi` | `ghostcom` on PyPI | `release` environment |
 | `publish-crates` | `ghostcom` on crates.io | `release` environment |
 
-Every registry job targets the `release` GitHub Environment — configure
-it with required reviewers so the irreversible step needs a human click.
-Publishing cannot be undone: npm unpublish is limited to 72 hours, and
-crates.io has no unpublish at all, only yank.
+### No registry tokens exist
+
+All three registries use **OIDC trusted publishing**: the workflow's own
+identity is exchanged for credentials that expire almost immediately.
+Nothing to store, nothing to rotate, nothing to leak — and a workstation
+can be wiped without touching the release path. It also makes publishing
+from anywhere else impossible, because the identity being trusted *is*
+this workflow.
+
+npm's trusted publishing needs npm >= 11.5.1, newer than the npm bundled
+with Node 22, so `publish-npm` upgrades it first. crates.io exchanges the
+OIDC token via `rust-lang/crates-io-auth-action`.
+
+### The `release` environment
+
+Already created on the repository, configured with:
+
+- **Required reviewer** (`cinderblock`) — every registry job pauses for
+  an approval click. Publishing cannot be undone: npm unpublish is
+  limited to 72 hours, and crates.io has no unpublish at all, only yank.
+- **Deployment branch policy: tags matching `v*` only** — the release
+  environment is unreachable from a branch, so a push to `master` can
+  never publish even if a workflow were changed to try.
 
 Go needs no publish job — the module proxy serves whatever the tag
 points at. **Its tag must be `go/vX.Y.Z`**, not `vX.Y.Z`, because the
 module lives in a subdirectory.
 
-### Secrets required
+### One-time registry setup
 
-| Secret | Used by | Notes |
-|--------|---------|-------|
-| `NPM_TOKEN` | `publish-npm` | Automation token, publish scope |
-| `CARGO_REGISTRY_TOKEN` | `publish-crates` | crates.io API token |
-| — | `publish-pypi` | None: OIDC Trusted Publishing |
-| `SIGNING_API_TOKEN` | driver signing | Not yet configured — see [Signing](#signing) |
+No secrets. Each registry needs a *trusted publisher* configured on its
+side, pointing at this repository, `.github/workflows/release.yml`, and
+the `release` environment:
+
+| Registry | Where to configure |
+|----------|--------------------|
+| npm | Package settings → Trusted publisher |
+| PyPI | Publishing → Add a trusted publisher (GitHub) |
+| crates.io | Crate settings → Trusted publishing |
+
+The only repository secret involved in releasing is `SIGNING_API_TOKEN`,
+for driver code signing — not yet configured, see [Signing](#signing).
+
+> Registry **names** are not yet secured. `ghostcom` may already be
+> taken on any of the three; check before tagging.
