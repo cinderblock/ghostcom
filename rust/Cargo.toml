@@ -9,10 +9,11 @@ readme = "README.md"
 keywords = ["serial", "com-port", "virtual-serial", "windows", "kmdf"]
 categories = ["hardware-support", "os::windows-apis", "command-line-utilities"]
 
-# The driver binaries staged into driver/ by `bun run stage:driver` are
-# build products, not sources, so they are gitignored — but they must
-# ship in the published crate.
-include = ["src/**/*", "README.md", "LICENSE", "driver/**/*"]
+# The kernel driver is NOT bundled here. It is a system-wide,
+# admin-installed singleton distributed as one signed artifact on the
+# GitHub Release; every binding talks to whatever is installed and
+# negotiates with Control::check_protocol.
+include = ["src/**/*", "README.md", "LICENSE"]
 
 [features]
 default = []

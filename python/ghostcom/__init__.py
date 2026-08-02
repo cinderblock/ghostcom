@@ -35,11 +35,16 @@ from ._wire import (
     GcomVersionInfo,
 )
 from .control import Control, PortInfo
-from .driver_path import BundledDriver, current_driver_arch, find_bundled_driver
+from .driver_path import (
+    DriverPackage,
+    current_driver_arch,
+    find_driver_package,
+    require_driver_package,
+)
 from .port import Port, PortReader, PortWriter, SignalWatcher
 
 __all__ = [
-    "BundledDriver",
+    "DriverPackage",
     "Control",
     "GCOM_PROTOCOL_VERSION_MAJOR",
     "GCOM_PROTOCOL_VERSION_MINOR",
@@ -56,7 +61,8 @@ __all__ = [
     "UnsupportedPlatform",
     "__version__",
     "current_driver_arch",
-    "find_bundled_driver",
+    "find_driver_package",
+    "require_driver_package",
     "signals",
 ]
 

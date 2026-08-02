@@ -139,9 +139,12 @@ in CI — it does not mean GhostCOM works there. See
 
 ## Driver binaries
 
-> **Not published yet.** This crate is not on crates.io. Publishing is
-> blocked on driver code signing, which has not been set up — a driver
-> bundled today would be test-signed and would not load without
+> **The driver is not bundled with this package.** It is a
+> kernel-mode, administrator-installed, system-wide singleton — install
+> it once from the GitHub Release
+> (`ghostcom-driver-<version>-<arch>.zip`) and every binding on the
+> machine uses it. Publishing is still blocked on code signing: the
+> driver built today is test-signed and needs
 > `bcdedit /set testsigning on`.
 
 The packaging mechanism exists: `bun run scripts/build.ts stage:driver`

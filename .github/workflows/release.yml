@@ -111,66 +111,91 @@ jobs:
           echo "they were production-signed would be worse than not releasing."
           exit 1
 
-      # One archive per architecture, each containing the addon and the
-      # driver for that arch. Consumers download a single file.
-      - name: Assemble per-architecture bundles
+      # Bundles are per ARTIFACT, not one grab-bag per architecture.
+      #
+      # The driver is a system-wide, admin-installed singleton — one copy
+      # per machine, shared by every binding — so it ships on its own and
+      # is the only thing that needs code signing. The language packages
+      # go to their registries (see the publish-* jobs) and no longer
+      # carry a driver copy at all.
+      #
+      # That also means a Go user is not made to download the Node addon
+      # to get a driver, which the old combined layout forced.
+      - name: Assemble release bundles
         id: bundle
         run: |
           set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          mkdir -p dist
+          mkdir -p dist stage
 
-          # Driver artifact dirs use MSBuild casing (x64 / ARM64); addon
-          # dirs use the lowercase arch. Pair them up explicitly.
-          bundle() {
+          # ── driver: the one artifact everybody installs ──────────
+          # Artifact dirs use MSBuild casing (x64 / ARM64); the release
+          # names use the lowercase arch.
+          driver_bundle() {
             local arch_lower="$1" arch_msbuild="$2"
-            local stage="stage/ghostcom-$TAG-$arch_lower"
-            rm -rf "$stage"; mkdir -p "$stage/addon" "$stage/driver"
-
-            if [ -d "artifacts/ghostcom-addon-$arch_lower" ]; then
-              cp -r "artifacts/ghostcom-addon-$arch_lower/." "$stage/addon/"
-            else
-              echo "::warning::no addon artifact for $arch_lower"
-            fi
-
-            if [ -d "artifacts/ghostcom-driver-$arch_msbuild" ]; then
-              cp -r "artifacts/ghostcom-driver-$arch_msbuild/." "$stage/driver/"
-            else
+            local src="artifacts/ghostcom-driver-$arch_msbuild"
+            if [ ! -d "$src" ]; then
               echo "::warning::no driver artifact for $arch_msbuild"
+              return
             fi
-
+            local stage="stage/ghostcom-driver-$TAG-$arch_lower"
+            rm -rf "$stage"; mkdir -p "$stage"
+            cp -r "$src/." "$stage/"
             cp LICENSE "$stage/" 2>/dev/null || true
             cat > "$stage/README.txt" <<EOF
-          GhostCOM $TAG — $arch_lower
+          GhostCOM driver $TAG — $arch_lower
 
-          addon/   napi-rs native addon (.node) and TypeScript output.
-                   Needs no signing; usable directly from Node.js/Bun.
-
-          driver/  KMDF kernel driver (.sys/.inf/.cat).
+          The GhostCOM KMDF kernel driver. Install this ONCE per machine;
+          every language binding (npm, PyPI, crates.io, Go) talks to
+          whatever is installed and negotiates through the protocol
+          version. The bindings do not carry their own copy.
 
                    *** TEST-SIGNED — DEVELOPMENT ONLY ***
 
-                   Signed with a throwaway certificate generated inside
-                   the CI job. It will NOT load on a normal machine.
-                   Loading it requires:
+          Signed with a throwaway certificate generated inside the CI
+          job. It will NOT load on a normal machine. Loading it requires:
 
-                       bcdedit /set testsigning on     (reboot, Secure Boot off)
+              bcdedit /set testsigning on     (reboot, Secure Boot off)
 
-                   There is no production code signing solution for
-                   GhostCOM yet. Do not ship this to end users.
+          There is no production code signing solution for GhostCOM yet.
+          Do not ship this to end users.
+
+          Install (as Administrator):
+              pnputil /add-driver ghostcom.inf /install
 
           Built from commit ${{ github.sha }}.
           EOF
-
-            (cd stage && zip -qr "../dist/ghostcom-$TAG-$arch_lower.zip" "ghostcom-$TAG-$arch_lower")
+            (cd stage && zip -qr "../dist/ghostcom-driver-$TAG-$arch_lower.zip" \
+               "ghostcom-driver-$TAG-$arch_lower")
           }
 
-          bundle x64 x64
-          bundle arm64 ARM64
+          # ── prebuilt CLI, for people who just want the tool ──────
+          cli_bundle() {
+            local name="$1" src="$2"
+            if [ ! -d "$src" ]; then
+              echo "::warning::no CLI artifact at $src"
+              return
+            fi
+            local stage="stage/ghostcom-$name-$TAG"
+            rm -rf "$stage"; mkdir -p "$stage"
+            cp -r "$src/." "$stage/"
+            cp LICENSE "$stage/" 2>/dev/null || true
+            (cd stage && zip -qr "../dist/ghostcom-$name-$TAG.zip" "ghostcom-$name-$TAG")
+          }
+
+          driver_bundle x64 x64
+          driver_bundle arm64 ARM64
+          cli_bundle "cli-go-windows-x64" "artifacts/ghostcom-go-cli-windows-x64"
+
+          # Python wheel + sdist ride along so the release is
+          # self-contained even before PyPI publishing is enabled.
+          if [ -d artifacts/ghostcom-python ]; then
+            cp artifacts/ghostcom-python/* dist/ || true
+          fi
 
           ls -la dist/
-          (cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Create draft release
         uses: softprops/action-gh-release@v2
@@ -180,16 +205,32 @@ jobs:
           draft: true
           generate_release_notes: true
           body: |
-            ## Pre-built binaries
+            ## Install the driver once, then use any binding
 
-            | Bundle | Contents |
-            |--------|----------|
-            | `ghostcom-${{ steps.bundle.outputs.tag }}-x64.zip` | Addon + driver, Windows x64 |
-            | `ghostcom-${{ steps.bundle.outputs.tag }}-arm64.zip` | Addon + driver, Windows ARM64 |
+            The driver is a system-wide, administrator-installed
+            singleton. Every binding talks to whatever is installed and
+            negotiates through the protocol version — none of them carry
+            their own copy.
 
-            `SHA256SUMS.txt` covers both archives.
+            | Asset | What |
+            |-------|------|
+            | `ghostcom-driver-${{ steps.bundle.outputs.tag }}-x64.zip` | **The driver.** Windows x64 |
+            | `ghostcom-driver-${{ steps.bundle.outputs.tag }}-arm64.zip` | **The driver.** Windows ARM64 |
+            | `ghostcom-cli-go-windows-x64-${{ steps.bundle.outputs.tag }}.zip` | Prebuilt `ghostcom` CLI |
+            | `ghostcom-*.whl` / `.tar.gz` | Python wheel + sdist |
 
-            > ### ⚠️ The driver in these bundles is test-signed
+            `SHA256SUMS.txt` covers every asset.
+
+            ### Bindings
+
+            ```
+            npm install ghostcom
+            pip install ghostcom
+            cargo add ghostcom
+            go get github.com/${{ github.repository }}/go
+            ```
+
+            > ### ⚠️ The driver here is test-signed
             >
             > It is signed with a throwaway certificate created inside
             > the CI job and **will not load on a normal machine**. You
@@ -198,7 +239,121 @@ jobs:
             >
             > There is no production code signing solution for GhostCOM
             > yet — see [Signing](https://github.com/${{ github.repository }}#signing).
-            > The addon (`.node`) binaries need no signing and work as-is.
+            > The language bindings need no signing and work as-is.
           files: |
             dist/*.zip
             dist/SHA256SUMS.txt
+
+  # ── Registry publishing ────────────────────────────────────────────
+  #
+  # Publishing happens HERE and nowhere else. `scripts/guard-publish.ts`
+  # is wired in as the npm package's prepublishOnly hook and hard-fails
+  # when CI is unset, so a `npm publish` typed on a workstation dies
+  # before it packs. The other ecosystems have no equivalent hook, so
+  # the equivalent guarantee is that the tokens only exist here.
+  #
+  # Every job below targets the `release` GitHub Environment. Configure
+  # that environment with required reviewers: a tag push then builds and
+  # drafts everything, and a human approves the irreversible step.
+  # Publishing to a registry cannot be undone — npm unpublish is limited
+  # to 72 hours, crates.io has no unpublish at all (only yank).
+  #
+  # None of these are blocked on driver signing: the language packages
+  # no longer bundle the driver, so they are publishable as soon as the
+  # names are secured. Only the driver asset is signing-blocked.
+
+  publish-npm:
+    name: Publish to npm
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      # Required for npm provenance: the OIDC token is what ties the
+      # tarball to this workflow run and commit.
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Download addon artifact (x64)
+        uses: actions/download-artifact@v4
+        with:
+          name: ghostcom-addon-x64
+          path: node-artifact
+
+      # The published package needs the built addon and dist/, which the
+      # build job produced. Put them where package.json's `files` expects.
+      - name: Restore build output into the package
+        run: |
+          set -euo pipefail
+          mkdir -p node/addon node/dist
+          cp node-artifact/*.node node/addon/ 2>/dev/null || true
+          cp node-artifact/index.d.ts node/addon/ 2>/dev/null || true
+          cp -r node-artifact/dist/. node/dist/ 2>/dev/null || true
+          cp LICENSE node/
+          ls -R node/dist node/addon | head -40
+
+      - name: Publish
+        working-directory: node
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      # PyPI Trusted Publishing (OIDC) — no API token to store or
+      # rotate. Configure the publisher on PyPI against this repo,
+      # workflow file, and the `release` environment.
+      id-token: write
+    steps:
+      - name: Download Python artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ghostcom-python
+          path: dist
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # The crate is Windows-only at runtime but must still *package* on
+      # Linux; `cargo publish` verifies by building, and the unsupported
+      # backend is what makes that possible. --locked so the published
+      # crate matches the committed lockfile.
+      - name: Publish
+        working-directory: rust
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # Go needs no publish step: the module proxy serves whatever the tag
+  # points at. Note the tag for a subdirectory module must be `go/vX.Y.Z`,
+  # not `vX.Y.Z` — see the release checklist in the README.

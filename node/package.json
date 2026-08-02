@@ -15,7 +15,6 @@
     "dist/",
     "addon/ghostcom.node",
     "addon/index.d.ts",
-    "driver/",
     "README.md",
     "LICENSE"
   ],
@@ -25,7 +24,8 @@
     "build:ts": "tsc -p tsconfig.json",
     "build": "bun run build:addon && bun run build:ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rimraf dist addon/target addon/*.node"
+    "clean": "rimraf dist addon/target addon/*.node",
+    "prepublishOnly": "bun run ../scripts/guard-publish.ts"
   },
   "napi": {
     "binaryName": "ghostcom",

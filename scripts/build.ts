@@ -6,7 +6,7 @@
  * bun run build` works on its own, and that is what a release pipeline
  * for a single binding would call. This script is the convenience layer
  * on top: it knows the set of packages, the order they build in, and
- * how driver binaries get staged into each one before publish.
+ * how the driver release payload is assembled.
  *
  * Usage:
  *   bun run scripts/build.ts <command> [args...]
@@ -30,24 +30,22 @@ const RUST_DIR = path.join(ROOT, "rust");
 const PYTHON_DIR = path.join(ROOT, "python");
 const GO_DIR = path.join(ROOT, "go");
 
-/* Packages that bundle driver binaries at publish time. Each gets a
- * gitignored driver/ directory populated by `stage:driver`.
+/* Where `stage:driver` assembles the driver release payload.
  *
- * The Python package nests its copy inside the importable package so
- * that the wheel carries it and `importlib.resources` can find it;
- * everyone else takes it at the package root.
+ * The driver is NOT bundled into the language packages. It is a
+ * kernel-mode, administrator-installed, system-wide singleton — one
+ * copy per machine, shared by every binding. Bundling it four times
+ * would mean four copies of one file the user still installs by hand,
+ * version skew when they disagree, and four things to code-sign
+ * instead of one. It ships as a single signed artifact on the GitHub
+ * Release; bindings locate whatever is installed and negotiate through
+ * the protocol major version.
  *
- * NOTE: "signed" is not yet true in any distributable sense — there is
- * no code signing solution set up. build-driver.ps1 self-signs with a
- * throwaway test cert, so staged binaries only load on machines with
- * test signing enabled. Nothing here is publishable until that is
- * fixed; see "Signing" in the root README. */
-const BUNDLING_PACKAGES: ReadonlyArray<{ root: string; driverDir: string }> = [
-  { root: NODE_DIR, driverDir: path.join(NODE_DIR, "driver") },
-  { root: RUST_DIR, driverDir: path.join(RUST_DIR, "driver") },
-  { root: PYTHON_DIR, driverDir: path.join(PYTHON_DIR, "ghostcom", "driver") },
-  { root: GO_DIR, driverDir: path.join(GO_DIR, "driver") },
-];
+ * NOTE: nothing here is signed in any distributable sense yet.
+ * build-driver.ps1 self-signs with a throwaway test cert, so these
+ * binaries only load with test signing enabled. See "Signing" in the
+ * root README. */
+const DRIVER_STAGE_DIR = path.join(ROOT, "dist", "driver");
 
 /* MSBuild platform name → the directory name we stage it under. The
  * casing differs on purpose: MSBuild emits ARM64, but npm/cargo
@@ -138,12 +136,11 @@ function buildRust(): void {
 }
 
 /**
- * Copy driver binaries out of the driver build tree and into each
- * bundling package's driver/<arch>/ directory.
+ * Assemble the driver release payload at dist/driver/<arch>/.
  *
  * Copies whatever the build produced — this does not sign anything and
  * does not check that anything signed it. Today that means test-signed
- * binaries. See BUNDLING_PACKAGES above.
+ * binaries. See DRIVER_STAGE_DIR above.
  *
  * Missing architectures are reported and skipped rather than fatal —
  * building ARM64 requires a cross toolchain that most dev boxes don't
@@ -166,18 +163,15 @@ function stageDriver(): void {
       continue;
     }
 
-    for (const pkg of BUNDLING_PACKAGES) {
-      if (!existsSync(pkg.root)) continue;
-      const dest = path.join(pkg.driverDir, arch);
-      mkdirSync(dest, { recursive: true });
-      for (const file of present) {
-        cpSync(path.join(src, file), path.join(dest, file));
-      }
-      console.log(
-        `  ${arch} → ${path.relative(ROOT, dest)} (${present.join(", ")})`,
-      );
-      staged++;
+    const dest = path.join(DRIVER_STAGE_DIR, arch);
+    mkdirSync(dest, { recursive: true });
+    for (const file of present) {
+      cpSync(path.join(src, file), path.join(dest, file));
     }
+    console.log(
+      `  ${arch} → ${path.relative(ROOT, dest)} (${present.join(", ")})`,
+    );
+    staged++;
 
     const missing = DRIVER_ARTIFACTS.filter((f) => !present.includes(f));
     if (missing.length > 0) {
@@ -199,17 +193,15 @@ function stageLicense(pkg: string): void {
 }
 
 function packNode(): void {
-  stageDriver();
   stageLicense(NODE_DIR);
   buildNode();
   run("npm", ["pack"], NODE_DIR);
 }
 
 function packRust(): void {
-  stageDriver();
   stageLicense(RUST_DIR);
-  // --allow-dirty: the staged driver/ directory is gitignored by design,
-  // so cargo always sees the tree as dirty at pack time.
+  // --allow-dirty: the staged LICENSE copy is gitignored by design, so
+  // cargo always sees the tree as dirty at pack time.
   run("cargo", ["package", "--allow-dirty"], RUST_DIR);
 }
 
@@ -239,7 +231,6 @@ function buildGo(): void {
 }
 
 function packPython(): void {
-  stageDriver();
   stageLicense(PYTHON_DIR);
   // `uv build` if available, else the stdlib build module.
   run("python", ["-m", "build", "--wheel", "--sdist"], PYTHON_DIR);
@@ -301,11 +292,13 @@ function clean(): void {
   nuke(path.join(PYTHON_DIR, "build"));
   nuke(path.join(GO_DIR, "ghostcom.exe"));
 
-  // Staged driver binaries and staged LICENSE copies
-  for (const pkg of BUNDLING_PACKAGES) {
-    nuke(pkg.driverDir);
-    nuke(path.join(pkg.root, "LICENSE"));
+  // Driver release payload and the staged LICENSE copies
+  nuke(DRIVER_STAGE_DIR);
+  for (const pkg of [NODE_DIR, RUST_DIR, PYTHON_DIR, GO_DIR]) {
+    nuke(path.join(pkg, "LICENSE"));
+    nuke(path.join(pkg, "driver"));
   }
+  nuke(path.join(PYTHON_DIR, "ghostcom", "driver"));
 
   // Stale pre-restructure output at the repo root. Harmless to keep,
   // but confusing — it looks like a current build.
@@ -333,12 +326,12 @@ const COMMANDS: Record<string, { describe: string; run: (a: string[]) => void }>
   "build:python": { describe: "Import-check the Python binding", run: buildPython },
   "build:go": { describe: "Build and vet the Go binding", run: buildGo },
   "stage:driver": {
-    describe: "Copy driver binaries into each package's driver/ (no signing)",
+    describe: "Assemble the driver release payload at dist/driver/",
     run: stageDriver,
   },
-  "pack:node": { describe: "Stage driver, build, and `npm pack` node", run: packNode },
-  "pack:rust": { describe: "Stage driver and `cargo package` rust", run: packRust },
-  "pack:python": { describe: "Stage driver and build a wheel + sdist", run: packPython },
+  "pack:node": { describe: "Build and `npm pack` node (driver not bundled)", run: packNode },
+  "pack:rust": { describe: "`cargo package` rust (driver not bundled)", run: packRust },
+  "pack:python": { describe: "Build a wheel + sdist (driver not bundled)", run: packPython },
   "pack:go": { describe: "Cross-build go for every claimed target", run: packGo },
   "install:driver": {
     describe: "Install the built driver on this machine",

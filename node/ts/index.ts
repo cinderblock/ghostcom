@@ -45,10 +45,11 @@ export {
 export { VirtualPortStream } from "./stream.js";
 export {
   currentDriverArch,
-  findBundledDriver,
-  requireBundledDriver,
-  type BundledDriver,
+  findDriverPackage,
+  requireDriverPackage,
   type DriverArch,
+  type DriverPackage,
+  type DriverSource,
 } from "./driver-path.js";
 export {
   SerialError,

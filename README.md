@@ -22,7 +22,11 @@ binding is a self-contained, independently publishable package.
 | [`go`](go/) | Go modules | Complete | Pure-Go binding + CLI. No cgo and no module dependencies. |
 
 Nothing has been published to any registry yet; "Shipped" above means
-"works from a source checkout". Publishing is blocked on driver signing.
+"works from a source checkout". The bindings no longer bundle the
+driver, so only the **driver asset** is blocked on code signing — the
+language packages are publishable as soon as the registry names are
+secured. Publishing happens exclusively from CI; see
+[Releasing](#releasing).
 
 Planned but **not started** — no code exists for these: `csharp/`.
 
@@ -122,9 +126,17 @@ must bump `GCOM_PROTOCOL_VERSION_MAJOR`.
 
 ## Getting started
 
-Neither package is on a registry yet, so building from source is
-currently the only option. Once driver signing is sorted, the intended
-entry points are `npm install ghostcom` and `cargo add ghostcom`.
+Nothing is on a registry yet, so building from source is currently the
+only option. The intended entry points are:
+
+```bash
+npm install ghostcom                              # Node.js / Bun
+pip install ghostcom                              # Python
+cargo add ghostcom                                # Rust
+go get github.com/cinderblock/ghostcom/go         # Go
+```
+
+plus the driver, installed once per machine from the GitHub Release.
 
 ### Building from source
 
@@ -170,6 +182,7 @@ run `bun run scripts/build.ts help` for the full list.
 | `bun run pack:go` | Cross-build `go` for every claimed target |
 | `bun run install:driver` | Install the built driver on this machine |
 | `bun run uninstall:driver` | Remove the driver from this machine |
+| `bun run clean:ghostcom` | Diagnose and clear leaked GhostCOM state — see below |
 | `bun run test` | Run the full suite via `scripts/run-tests.ts` |
 | `bun run typecheck` | Typecheck all TypeScript packages |
 | `bun run clean` | Remove all build artifacts |
@@ -178,6 +191,31 @@ Building for ARM64 additionally needs the Visual Studio component
 **"MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools"** and the WDK's
 ARM64 libraries. `build-driver.ps1` checks for both up front and names
 whichever is missing rather than failing deep inside MSBuild.
+
+### Cleaning up leaked state
+
+```powershell
+bun run clean:ghostcom -- -Report      # explain what leaked, change nothing
+bun run clean:ghostcom                 # clean it, asking why it was needed
+```
+
+Creating a port and destroying it should leave nothing behind, so
+**anything this finds is a bug** — in the driver's lifecycle, in a
+binding's shutdown path, or in the install tooling. The one legitimate
+use is `-Uninstall`, where leftovers are expected.
+
+It therefore diagnoses before it deletes: every finding gets a probable
+cause, the evidence for it, and the time the leak happened (read from the
+devnode's registry key). A report lands in `diagnostics/` for attaching to
+a bug report. Nothing is uploaded anywhere. Findings that match a bug
+already tracked in [`ISSUES.md`](ISSUES.md) are labelled as such and don't
+ask you to file anything.
+
+The layer that matters most is the **COM Name Arbiter** (`ComDB`): a
+leftover devnode keeps its COM-number reservation, and that namespace is
+only 256 numbers wide. There is a known open bug where a *clean*
+create/destroy leaks one — see ISSUES.md, "Destroying a port leaves its
+PnP devnode and ComDB claim behind".
 
 ### Pre-built binaries
 
@@ -221,26 +259,41 @@ the external application sent. See
 
 ## Driver distribution
 
-> **Nothing here is publishable yet.** There is no code signing
-> solution, so no package can ship a driver that loads on a normal
-> machine. The mechanism below (bundle + stage) is built and working;
-> the signing it depends on is not. See [Signing](#signing).
+**The driver is installed once per machine, and no binding bundles it.**
 
-The driver is **not** published as its own package. Instead each binding
-bundles driver binaries for the architectures it supports:
+It is a kernel-mode, administrator-installed, system-wide singleton —
+exactly one copy, shared by every binding. Shipping a copy inside each
+npm / PyPI / crates package would mean four copies of one file the user
+still has to install by hand, version skew whenever they disagree, and
+four things to code-sign instead of one. Go settles the argument: `go
+get` fetches source from a VCS tag, so a Go module physically cannot
+carry a gitignored build artifact.
+
+So the driver ships as its own asset on the GitHub Release, and each
+binding locates whatever is installed, negotiating compatibility through
+the protocol major version rather than by shipping matched bytes.
+
+```
+ghostcom-driver-<tag>-x64.zip     ← install this once, as Administrator
+ghostcom-driver-<tag>-arm64.zip
+```
 
 | Step | Status |
 |------|--------|
 | Build the driver for x64 via MSBuild | Working |
 | Build for ARM64 | Wired up (vcxproj + CI matrix); needs the MSVC ARM64 toolset locally |
-| Sign for distribution | **Not set up** — see below |
-| `bun run stage:driver` copies binaries into each package's `driver/{x64,arm64}/` | Working |
-| Package manifests ship those files (`files` for npm, `include` for Cargo) | Working |
+| **Sign for distribution** | **Not set up** — see below |
+| `bun run stage:driver` assembles `dist/driver/<arch>/` | Working |
+| Release workflow zips it per architecture | Working |
 
-`stage:driver` copies whatever is in the driver build tree. Today that
-is a **test-signed** binary, which loads only with test signing enabled.
-Those `driver/` directories are gitignored; they exist only during a
-build or publish.
+Bindings find driver *files* (for the install step only) via
+`GHOSTCOM_DRIVER_PATH`, or from the build tree in a checkout — see
+`findDriverPackage()` / `find_driver_package()`. To ask whether the
+driver is actually usable, call `isDriverInstalled()` instead.
+
+> Only the driver asset is blocked on signing. The language packages no
+> longer contain a driver, so they are publishable as soon as the
+> registry names are secured.
 
 ### Signing
 
@@ -320,3 +373,50 @@ Full design, tradeoffs, and phased rollout plan live in
 ## License
 
 MIT
+
+## Releasing
+
+**Publishing happens exclusively from CI.** Never from a workstation —
+`scripts/guard-publish.ts` is wired in as the npm package's
+`prepublishOnly` hook and hard-fails when `CI` is unset, so a stray
+`npm publish` dies before it packs. Registry credentials live only in
+repo secrets, so a lost or rebuilt machine costs nothing.
+
+Why: CI publishing gives provenance attestation, a reproducible build
+from a clean checkout, and an auditable record tied to a specific
+commit. A local publish has none of that and can silently ship a dirty
+tree or a stale `dist/`.
+
+To release:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+That runs [`release.yml`](.github/workflows/release.yml), which builds
+through the same reusable workflow CI uses, then:
+
+| Job | Produces | Gate |
+|-----|----------|------|
+| `publish` | **Draft** GitHub Release: driver zips per arch, Go CLI, Python wheel + sdist, `SHA256SUMS.txt` | draft — you publish it |
+| `publish-npm` | `ghostcom` on npm, with `--provenance` | `release` environment |
+| `publish-pypi` | `ghostcom` on PyPI via Trusted Publishing (OIDC, no token) | `release` environment |
+| `publish-crates` | `ghostcom` on crates.io | `release` environment |
+
+Every registry job targets the `release` GitHub Environment — configure
+it with required reviewers so the irreversible step needs a human click.
+Publishing cannot be undone: npm unpublish is limited to 72 hours, and
+crates.io has no unpublish at all, only yank.
+
+Go needs no publish job — the module proxy serves whatever the tag
+points at. **Its tag must be `go/vX.Y.Z`**, not `vX.Y.Z`, because the
+module lives in a subdirectory.
+
+### Secrets required
+
+| Secret | Used by | Notes |
+|--------|---------|-------|
+| `NPM_TOKEN` | `publish-npm` | Automation token, publish scope |
+| `CARGO_REGISTRY_TOKEN` | `publish-crates` | crates.io API token |
+| — | `publish-pypi` | None: OIDC Trusted Publishing |
+| `SIGNING_API_TOKEN` | driver signing | Not yet configured — see [Signing](#signing) |

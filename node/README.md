@@ -54,14 +54,13 @@ await port.destroy();
 
 GhostCOM requires a kernel-mode driver to create real COM port devices.
 
-> **Not published yet.** This package is not on npm, because there is no
-> code signing solution in place — a driver bundled today would be
-> test-signed and would not load without `bcdedit /set testsigning on`.
-> Building from a checkout is currently the only option.
-
-Once signing exists, published versions will bundle signed driver
-binaries under `driver/<arch>/`; `requireBundledDriver()` already knows
-how to locate them.
+> **The driver is not bundled with this package.** It is a
+> kernel-mode, administrator-installed, system-wide singleton — install
+> it once from the GitHub Release
+> (`ghostcom-driver-<version>-<arch>.zip`) and every binding on the
+> machine uses it. Publishing is still blocked on code signing: the
+> driver built today is test-signed and needs
+> `bcdedit /set testsigning on`.
 
 Working from a checkout, build and install the driver yourself — see
 [`driver/README.md`](../driver/README.md). From the repo root:
@@ -161,18 +160,19 @@ isDriverInstalled(): boolean     // Check if the driver is loaded
 driverVersion(): string | null   // Get driver version
 ```
 
-### Locating the bundled driver
+### Locating driver files (for installing)
 
 ```ts
-import { requireBundledDriver, findBundledDriver } from "ghostcom";
+import { requireDriverPackage, findDriverPackage } from "ghostcom";
 
-const driver = requireBundledDriver();
-console.log(driver.infPath);        // path to ghostcom.inf
-console.log(driver.fromSourceTree); // true when running from a checkout
+const driver = requireDriverPackage();
+console.log(driver.infPath);  // path to ghostcom.inf
+console.log(driver.source);   // "env" | "source-tree"
 ```
 
-`findBundledDriver()` is the non-throwing variant, returning `null` when
-no driver package is present.
+`findDriverPackage()` is the non-throwing variant, returning `null` when
+no driver files are on the machine. Set `GHOSTCOM_DRIVER_PATH` to point
+at an unpacked release archive.
 
 ## Examples
 

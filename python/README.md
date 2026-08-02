@@ -7,9 +7,13 @@ Create fake serial ports that appear as real COM ports to the operating
 system. External applications open and use them as if they were physical
 serial devices, while your Python code controls the other end.
 
-> **Not published yet.** This package is not on PyPI, because there is
-> no code signing solution in place — a driver bundled today would be
-> test-signed and would not load without `bcdedit /set testsigning on`.
+> **The driver is not bundled with this package.** It is a
+> kernel-mode, administrator-installed, system-wide singleton — install
+> it once from the GitHub Release
+> (`ghostcom-driver-<version>-<arch>.zip`) and every binding on the
+> machine uses it. Publishing is still blocked on code signing: the
+> driver built today is test-signed and needs
+> `bcdedit /set testsigning on`.
 
 ## Pure Python, no compiled extension
 
