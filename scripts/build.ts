@@ -93,14 +93,23 @@ function run(
   }
 }
 
+/**
+ * Invoke a script in scripts/ with powershell.exe.
+ *
+ * `shell: false` is required, not stylistic. powershell.exe is a real
+ * executable, and forwarded arguments routinely contain spaces — e.g.
+ * `clean:ghostcom -Reason "ctrl-C during tests"`. Going through cmd.exe
+ * re-splits those on whitespace, and PowerShell then binds the fragments
+ * positionally: the reason becomes "ctrl-C" and "during" silently lands
+ * in the next positional parameter. See the note on `run`.
+ */
 function powershell(script: string, args: string[] = []): void {
-  run("powershell", [
-    "-ExecutionPolicy",
-    "Bypass",
-    "-File",
-    path.join("scripts", script),
-    ...args,
-  ]);
+  run(
+    "powershell",
+    ["-ExecutionPolicy", "Bypass", "-File", path.join("scripts", script), ...args],
+    ROOT,
+    false,
+  );
 }
 
 /** Remove a path if present. Never throws on a missing path. */
@@ -338,6 +347,10 @@ const COMMANDS: Record<string, { describe: string; run: (a: string[]) => void }>
   "uninstall:driver": {
     describe: "Remove the driver from this machine",
     run: (a) => powershell("uninstall-driver.ps1", a),
+  },
+  "clean:ghostcom": {
+    describe: "Diagnose and clean leaked GhostCOM state (devnodes, ComDB, symlinks)",
+    run: (a) => powershell("clean-ghostcom.ps1", a),
   },
   test: { describe: "Run the full test suite via run-tests.ts", run: test },
   typecheck: { describe: "Typecheck all TypeScript packages", run: typecheck },

@@ -76,6 +76,11 @@ Desktop.ini
 enum-out.txt
 query
 
+# Per-run forensic output from scripts/clean-ghostcom.ps1. Contains
+# device instance IDs and local driver state, and is regenerated on
+# every run. Curated evidence belongs in experiments/, which IS tracked.
+diagnostics/
+
 # Allure — raw results and generated HTML are regenerable; trend data
 # under allure-history/ is persisted on the `allure-history` orphan
 # branch (via scripts/publish-allure-history.ts). The worktree for that

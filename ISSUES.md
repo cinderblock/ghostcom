@@ -109,6 +109,42 @@
   `driver/windows/src/portpair.c:338-445` (existing `GcomPortPairDestroy`), and
   `driver/windows/src/portpair.c:652-673` (refcount).
 
+- [ ] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
+  create/destroy round-trip — no crash, no kill, explicit `IOCTL_GCOM_DESTROY_PORT` —
+  leaves the child devnode behind as a non-present device, and that devnode keeps the
+  port's COM-number reservation in the COM Name Arbiter (`ComDB`). Measured
+  2026-07-31 on a machine cleaned to zero devnodes:
+
+  ```
+  create 30 -> destroy 30   =>  ComDB: 3,4,5,7,8,30    devnodes: 1
+  create 31 -> destroy 31   =>  ComDB: 3,4,5,7,8,30,31 devnodes: 2
+  ```
+
+  The driver's own artifacts are cleaned correctly — the SERIALCOMM entry and the
+  `\DosDevices\COM<N>` symlink both go away — so this is specifically the PnP child
+  devnode not being removed.
+
+  **Impact.** Devnodes are *reused* when the same port number is recreated, so this
+  does not grow without bound. But each distinct COM number ever used stays claimed
+  in ComDB forever, and ComDB is a 256-number namespace. A machine that has cycled
+  through every number can no longer have COM numbers assigned to anything — ours or
+  another vendor's. This is the mechanism behind the 27 phantoms and 26 stale claims
+  found on the maintainer workstation; they were assumed to be crash debris, and were
+  in fact just normal use.
+
+  **Distinct from the entry above.** That one is about ports surviving an *abnormal*
+  exit. This one happens on the happy path.
+
+  **Mitigation** (applied): `scripts/clean-ghostcom.ps1` (`bun run clean:ghostcom`)
+  finds and removes phantom devnodes, which releases their ComDB claims as a side
+  effect, and can release dangling claims directly via `msports.dll!ComDBReleasePort`.
+
+  **Real fix**: the destroy path should remove the devnode, not just mark the child
+  missing. Needs a decision on where that belongs — kernel-side when the child list
+  drops the entry, or userspace in each binding's `destroy()` via
+  `CM_Uninstall_DevNode`. Kernel-side is preferable: it keeps all four bindings honest
+  without each reimplementing it.
+
 - [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
   doesn't work. Must use `devcon remove` instead. Should document this clearly and
   provide a helper command/script.

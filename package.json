@@ -20,6 +20,7 @@
     "pack:go": "bun run scripts/build.ts pack:go",
     "install:driver": "bun run scripts/build.ts install:driver",
     "uninstall:driver": "bun run scripts/build.ts uninstall:driver",
+    "clean:ghostcom": "bun run scripts/build.ts clean:ghostcom",
     "test": "bun run scripts/build.ts test",
     "typecheck": "bun run scripts/build.ts typecheck",
     "clean": "bun run scripts/build.ts clean",
