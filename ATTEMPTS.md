@@ -1317,3 +1317,72 @@ most likely cause of the recovery (stale-driver-state, hypothesis 1),
 but it was not independently re-verified here — the observed difference
 is only that the old devnodes carried `class: null` while today's carry
 `Ports`.
+
+## 2026-08-02 — Every clean port destroy leaks a devnode and a COM number
+
+Found while building `scripts/clean-ghostcom.ps1`. This is not a
+crash-recovery story: it reproduces on the happy path.
+
+### Measurement
+
+Starting from a machine cleaned to zero GhostCOM devnodes, ComDB holding
+only real hardware (3, 4, 5, 7, 8):
+
+```
+create 30 -> destroy 30   =>  ComDB: 3,4,5,7,8,30      devnodes: 1
+create 31 -> destroy 31   =>  ComDB: 3,4,5,7,8,30,31   devnodes: 2
+```
+
+Both `destroy` calls returned success. SERIALCOMM was empty afterwards
+and the `\DosDevices` symlinks were gone, so the driver cleans up its
+*own* artifacts correctly. What it does not do is remove the PnP child
+devnode, and the non-present devnode keeps that port's ComDB claim.
+
+Devnodes are reused when the same number is recreated, so this does not
+grow without bound — but ComDB is 256 numbers wide, and each number ever
+used stays claimed forever. Once exhausted, msports cannot assign a COM
+number to anything, ours or anyone else's.
+
+Filed in ISSUES.md as "Destroying a port leaves its PnP devnode and
+ComDB claim behind". Distinct from the existing "Port pair leaks on
+abnormal process exit" entry, which is about the *un*happy path.
+
+### What was actually on this machine
+
+27 phantom devnodes and 26 stale ComDB claims, plus one claim (COM6)
+with no devnode at all — left when the April driver package was removed
+while ports still existed. These had been assumed to be crash debris
+from interrupted test runs. They were not: they were the ordinary
+residue of two weeks of normal create/destroy.
+
+`pnputil /remove-device <instanceId>` on a phantom releases its ComDB
+claim as a side effect (the Ports class installer's removal path calls
+`ComDBReleasePort`). Verified before relying on it. A claim with no
+devnode has nothing to remove, so those need
+`msports.dll!ComDBReleasePort` called directly — all six `ComDB*`
+exports resolve fine via `GetProcAddress` on Windows 11.
+
+### Two tooling bugs found on the way
+
+**`powershell()` in `scripts/build.ts` forwarded args through cmd.exe.**
+`run()`'s own docstring warns about this ("Pass false for a real
+executable whose arguments contain spaces") but `powershell()` never
+opted out. So `bun run clean:ghostcom -- -Reason "a b c"` arrived
+re-split, PowerShell bound "a" to `-Reason` and "b" positionally to
+`-ReportDir`, and the report was written to a directory literally named
+`the`. Fixed with `shell: false`. This affected `build:driver`,
+`install:driver` and `uninstall:driver` too, for any argument containing
+a space.
+
+**Silent positional binding made it invisible.** The script now declares
+`[CmdletBinding(PositionalBinding = $false)]`, so the same class of
+quoting bug anywhere upstream fails loudly instead of quietly filing
+output somewhere wrong. Worth copying into the other scripts.
+
+### Note on the report
+
+`clean-ghostcom.ps1` writes to `diagnostics/` (gitignored) and never
+uploads. Findings already explained by an ISSUES.md entry are tagged and
+explicitly do *not* prompt for a bug report — a script that nags about
+known behaviour teaches people to ignore it, and then the genuinely new
+report never arrives.

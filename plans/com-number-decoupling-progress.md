@@ -272,6 +272,40 @@ having been unable to run against the old driver package.
 
 ---
 
+## Adjacent bug found while cleaning up (2026-08-02)
+
+Not part of Experiment 0, but it changes the machine state the experiment
+runs against, so it belongs here.
+
+**Every clean port destroy leaks a PnP devnode and a permanent ComDB
+claim.** No crash required -- it reproduces on `create N` / `destroy N`:
+
+```
+create 30 -> destroy 30   =>  ComDB: 3,4,5,7,8,30      devnodes: 1
+create 31 -> destroy 31   =>  ComDB: 3,4,5,7,8,30,31   devnodes: 2
+```
+
+The driver's own artifacts (SERIALCOMM entry, `\DosDevices` symlink) are
+cleaned correctly; the child devnode is not removed, and it holds the COM
+number reserved. Filed in ISSUES.md. Tooling: `bun run clean:ghostcom`
+(`scripts/clean-ghostcom.ps1`) diagnoses and clears it.
+
+**Why this matters to Experiment 0.** The 27 phantoms found on this
+machine were previously assumed to be crash debris. They were not. That
+also means a rename experiment run against a machine with an existing
+phantom for the target number is starting from a devnode that already has
+`PortName` written -- worth knowing when reading a BEFORE snapshot. The
+machine is currently cleaned to zero GhostCOM devnodes, so the next run
+starts from a genuinely virgin state.
+
+**Relevance to the parent design.** Q4 asks what msports does when the
+rename target is already claimed in ComDB. On a machine that has been
+used for a while, *our own leaked claims* are a large share of what is
+claimed -- so a Q4 answer collected without cleaning first could be
+measuring our bug rather than msports' behaviour. Clean before running.
+
+---
+
 ## What's still unanswered
 
 Experiment 0's four questions from the parent plan, all still open:
