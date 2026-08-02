@@ -10,7 +10,8 @@ use std::os::windows::ffi::OsStrExt;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
@@ -70,7 +71,21 @@ impl Device {
     /// immediately. Opening it overlapped instead makes those calls
     /// return `ERROR_IO_PENDING` and hang callers that don't wait.
     pub fn open_control() -> Result<Self> {
-        Self::open(CONTROL_DEVICE_PATH, FILE_ATTRIBUTE_NORMAL)
+        Self::open(CONTROL_DEVICE_PATH, FILE_ATTRIBUTE_NORMAL).map_err(|e| {
+            // For a device path, "file not found" means the object is
+            // not there at all — i.e. the driver was never installed or
+            // has been removed. Anything else (a sharing violation from
+            // another process holding the control device, say) is a
+            // different problem and keeps its own error.
+            match &e {
+                Error::DeviceOpen { source, .. }
+                    if source.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) =>
+                {
+                    Error::DriverNotInstalled
+                }
+                _ => e,
+            }
+        })
     }
 
     /// Open a per-port companion device (`\\.\GCOM<N>`).

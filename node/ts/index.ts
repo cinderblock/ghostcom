@@ -44,6 +44,7 @@ export {
 } from "./control.js";
 export { VirtualPortStream } from "./stream.js";
 export {
+  DRIVER_NOT_INSTALLED_HELP,
   currentDriverArch,
   findDriverPackage,
   requireDriverPackage,

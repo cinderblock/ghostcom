@@ -31,6 +31,24 @@
 
 #![doc(html_root_url = "https://docs.rs/ghostcom")]
 
+/// Guidance shown when the driver is missing.
+///
+/// The driver is a separate, system-wide component; this crate does not
+/// bundle it. Kept as a public constant so the CLI, library errors and
+/// any downstream tool all say the same thing.
+pub const DRIVER_NOT_INSTALLED_HELP: &str = "GhostCOM driver is not installed.
+
+The driver is a separate, system-wide component - this package does not
+bundle it. Install it once, as Administrator:
+
+  1. Download ghostcom-driver-<version>-<arch>.zip from
+     https://github.com/cinderblock/ghostcom/releases
+  2. Unpack it, then run:
+     pnputil /add-driver ghostcom.inf /install
+
+Builds are currently TEST-SIGNED, so the machine also needs:
+     bcdedit /set testsigning on      (reboot required)";
+
 pub mod control;
 pub mod error;
 pub mod port;

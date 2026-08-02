@@ -15,8 +15,20 @@ pub enum Error {
     /// today; see `plans/linux-macos-implementation.md`.
     UnsupportedPlatform,
 
-    /// A device could not be opened. Most often this means the driver
-    /// is not installed, or another process holds the control device.
+    /// The GhostCOM driver is not installed on this machine.
+    ///
+    /// Opening `\\.\GCOMControl` failed with "file not found", which
+    /// for a device path means the object simply is not there — the
+    /// driver has never been installed, or has been removed.
+    ///
+    /// This is separated from [`Error::DeviceOpen`] because the raw
+    /// message ("The system cannot find the file specified") tells a
+    /// user nothing about what to do. See [`Error`]'s Display impl for
+    /// the guidance shown instead.
+    DriverNotInstalled,
+
+    /// A device could not be opened for some other reason — most often
+    /// another process already holds the control device.
     DeviceOpen {
         /// The device path that failed to open.
         path: String,
@@ -62,6 +74,7 @@ impl fmt::Display for Error {
                 f,
                 "GhostCOM is only implemented for Windows; this build has no driver backend"
             ),
+            Self::DriverNotInstalled => write!(f, "{}", crate::DRIVER_NOT_INSTALLED_HELP),
             Self::DeviceOpen { path, source } => {
                 write!(f, "could not open {path}: {source}")
             }

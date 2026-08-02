@@ -26,7 +26,12 @@ from __future__ import annotations
 
 import sys
 
-from ._win import GhostComError, UnsupportedPlatform
+from ._win import (
+    DRIVER_NOT_INSTALLED_HELP,
+    DriverNotInstalled,
+    GhostComError,
+    UnsupportedPlatform,
+)
 from ._wire import (
     GCOM_PROTOCOL_VERSION_MAJOR,
     GCOM_PROTOCOL_VERSION_MINOR,
@@ -50,6 +55,8 @@ __all__ = [
     "GCOM_PROTOCOL_VERSION_MINOR",
     "GcomSignalState",
     "GcomVersionInfo",
+    "DRIVER_NOT_INSTALLED_HELP",
+    "DriverNotInstalled",
     "GhostComError",
     "MAX_PORTS",
     "Port",

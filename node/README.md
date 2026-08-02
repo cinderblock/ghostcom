@@ -54,13 +54,20 @@ await port.destroy();
 
 GhostCOM requires a kernel-mode driver to create real COM port devices.
 
-> **The driver is not bundled with this package.** It is a
-> kernel-mode, administrator-installed, system-wide singleton — install
-> it once from the GitHub Release
-> (`ghostcom-driver-<version>-<arch>.zip`) and every binding on the
-> machine uses it. Publishing is still blocked on code signing: the
-> driver built today is test-signed and needs
-> `bcdedit /set testsigning on`.
+> ### ⚠️ Requires a kernel driver, installed separately
+>
+> GhostCOM needs a Windows kernel-mode driver. It is **not bundled with
+> this package** — it is a system-wide, administrator-installed
+> singleton shared by every GhostCOM binding, so it ships once as its
+> own asset rather than four times inside four packages.
+>
+> Without it, every operation fails with a message telling you this.
+>
+> **The driver is not code-signed yet.** Current builds are test-signed,
+> which means loading one requires `bcdedit /set testsigning on` (a
+> reboot, and Secure Boot off). Until production signing is in place
+> this is a development-only package. Progress:
+> [Signing](https://github.com/cinderblock/ghostcom#signing).
 
 Working from a checkout, build and install the driver yourself — see
 [`driver/README.md`](../driver/README.md). From the repo root:

@@ -3,6 +3,7 @@
 package ghostcom
 
 import (
+	"errors"
 	"fmt"
 	"syscall"
 	"unsafe"
@@ -83,7 +84,14 @@ func (o *overlapped) close() {
 }
 
 func openControl() (*device, error) {
-	return openDevice(controlDevicePath, syscall.FILE_ATTRIBUTE_NORMAL)
+	d, err := openDevice(controlDevicePath, syscall.FILE_ATTRIBUTE_NORMAL)
+	// ERROR_FILE_NOT_FOUND on a device path means the object is not
+	// there at all. Anything else (a sharing violation from another
+	// process holding the control device) keeps its own error.
+	if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
+		return nil, ErrDriverNotInstalled
+	}
+	return d, err
 }
 
 func openCompanion(companionIndex uint32) (*device, error) {

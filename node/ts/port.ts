@@ -4,8 +4,10 @@ import { createRequire } from "node:module";
 import {
   nativeCreatePort,
   nativeDestroyPort,
+  nativeIsDriverAvailable,
   nativeListPorts,
 } from "./control.js";
+import { DRIVER_NOT_INSTALLED_HELP } from "./driver-path.js";
 import { decodeSignalState, type RawSignalState } from "./signals.js";
 import { VirtualPortStream, type NativeStreamBinding } from "./stream.js";
 import {
@@ -386,6 +388,15 @@ export async function createPort(
 ): Promise<VirtualPort> {
   const requestedPort = options?.portNumber ?? 0;
   const healZombies = options?.healZombies ?? true;
+
+  // Fail with something actionable before touching the driver. Without
+  // this the native layer surfaces the raw Win32 text ("The system
+  // cannot find the file specified"), which gives no hint that a
+  // separate kernel driver has to be installed — the single most likely
+  // reason this call fails on a fresh machine.
+  if (!nativeIsDriverAvailable()) {
+    throw new Error(DRIVER_NOT_INSTALLED_HELP);
+  }
 
   // Create the port in the driver — with one-shot retry if the
   // requested number collides with a zombie from a crashed session.

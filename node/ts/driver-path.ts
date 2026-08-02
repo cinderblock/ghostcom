@@ -23,6 +23,26 @@ import { fileURLToPath } from "node:url";
  * is usable, call `isDriverInstalled()` instead.
  */
 
+/**
+ * Guidance shown when the driver is missing.
+ *
+ * Exported so the library error, any CLI and downstream tooling all say
+ * the same thing. Mirrors `DRIVER_NOT_INSTALLED_HELP` in the Rust crate
+ * and Python package, and `DriverNotInstalledHelp` in the Go module.
+ */
+export const DRIVER_NOT_INSTALLED_HELP = `GhostCOM driver is not installed.
+
+The driver is a separate, system-wide component - this package does not
+bundle it. Install it once, as Administrator:
+
+  1. Download ghostcom-driver-<version>-<arch>.zip from
+     https://github.com/cinderblock/ghostcom/releases
+  2. Unpack it, then run:
+     pnputil /add-driver ghostcom.inf /install
+
+Builds are currently TEST-SIGNED, so the machine also needs:
+     bcdedit /set testsigning on      (reboot required)`;
+
 /** Architectures the driver targets. */
 export type DriverArch = "x64" | "arm64";
 

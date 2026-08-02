@@ -22,13 +22,50 @@ import ctypes
 from ctypes import wintypes
 from typing import Optional
 
-__all__ = ["Device", "GhostComError", "UnsupportedPlatform"]
+__all__ = [
+    "DRIVER_NOT_INSTALLED_HELP",
+    "Device",
+    "DriverNotInstalled",
+    "GhostComError",
+    "UnsupportedPlatform",
+]
 
 _IS_WINDOWS = hasattr(ctypes, "WinDLL")
 
 
 class GhostComError(OSError):
     """Something went wrong talking to the driver."""
+
+
+#: Guidance shown when the driver is missing. Kept as a module constant
+#: so the library error, the CLI and any downstream tool all agree.
+DRIVER_NOT_INSTALLED_HELP = """GhostCOM driver is not installed.
+
+The driver is a separate, system-wide component - this package does not
+bundle it. Install it once, as Administrator:
+
+  1. Download ghostcom-driver-<version>-<arch>.zip from
+     https://github.com/cinderblock/ghostcom/releases
+  2. Unpack it, then run:
+     pnputil /add-driver ghostcom.inf /install
+
+Builds are currently TEST-SIGNED, so the machine also needs:
+     bcdedit /set testsigning on      (reboot required)"""
+
+
+class DriverNotInstalled(GhostComError):
+    r"""The GhostCOM driver is not installed on this machine.
+
+    Opening ``\\.\GCOMControl`` failed with "file not found", which for
+    a device path means the object is simply not there.
+
+    Separated from a plain :class:`GhostComError` because the raw
+    message ("The system cannot find the file specified") tells a user
+    nothing about what to do.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(DRIVER_NOT_INSTALLED_HELP)
 
 
 class UnsupportedPlatform(GhostComError):

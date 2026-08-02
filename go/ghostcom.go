@@ -26,6 +26,31 @@ import (
 	"unsafe"
 )
 
+// DriverNotInstalledHelp is the guidance shown when the driver is
+// missing. Exported so the library error, the CLI and any downstream
+// tool all say the same thing.
+const DriverNotInstalledHelp = `GhostCOM driver is not installed.
+
+The driver is a separate, system-wide component - this package does not
+bundle it. Install it once, as Administrator:
+
+  1. Download ghostcom-driver-<version>-<arch>.zip from
+     https://github.com/cinderblock/ghostcom/releases
+  2. Unpack it, then run:
+     pnputil /add-driver ghostcom.inf /install
+
+Builds are currently TEST-SIGNED, so the machine also needs:
+     bcdedit /set testsigning on      (reboot required)`
+
+// ErrDriverNotInstalled is returned when \.\GCOMControl cannot be
+// opened because the device object is not there — the driver was never
+// installed, or has been removed.
+//
+// Separated from a generic open failure because the raw message ("The
+// system cannot find the file specified") tells a user nothing about
+// what to do.
+var ErrDriverNotInstalled = errors.New(DriverNotInstalledHelp)
+
 // ErrUnsupportedPlatform is returned by every operation on a platform
 // with no GhostCOM driver.
 var ErrUnsupportedPlatform = errors.New(
