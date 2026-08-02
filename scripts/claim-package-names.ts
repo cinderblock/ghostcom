@@ -2,24 +2,35 @@
 /**
  * Claim the `ghostcom` name on registries that cannot reserve one.
  *
- * npm and crates.io have no reservation mechanism: a package must exist
- * before you can configure anything on it, including OIDC trusted
- * publishing. So the very first publish is a chicken-and-egg problem CI
- * cannot solve, and a local publish of a throwaway `0.0.0` placeholder
- * is the sanctioned way out. See "The one exception" in the global
- * publishing rule.
+ * npm and crates.io both require a package to exist before a trusted
+ * publisher can be configured on it, so the first publish is a
+ * chicken-and-egg problem CI cannot solve. Version `0.0.0` is used for
+ * that first publish: it is self-limiting, because a registry refuses a
+ * duplicate version, and it leaves `0.1.0` free to be the first release
+ * that comes from CI with provenance.
+ *
+ * ── The two registries want OPPOSITE things here ──────────────
+ *
+ * **npm forbids placeholders.** Its Terms of Use treat publishing to
+ * reserve a name as squatting: a name is squatted "if the package has
+ * no genuine function… content that exists only to reserve a name", and
+ * offending accounts "may be removed or renamed without notice". So the
+ * npm claim publishes the REAL package — the built binding, which does
+ * something — at version 0.0.0. Not a stub.
+ *
+ * **crates.io accommodates placeholders.** It is first-come
+ * first-served with no formal squatting policy, and its guidance asks
+ * that a placeholder crate say so in its documentation: that it is
+ * functionally empty, exists to reserve the name, and should not be
+ * used. So the crates.io claim publishes exactly that, with that
+ * wording.
+ *
+ * Getting these backwards risks the npm account, not just the package.
  *
  * PyPI is deliberately NOT handled here. It supports *pending
  * publishers*: configure a trusted publisher for a project that does not
  * exist yet and the first CI publish creates it. PyPI never needs a
  * manual claim, so doing one would be strictly worse.
- *
- * What gets published is a minimal stub — name, version, license, and a
- * README pointing at the repository. Not the real package. `0.1.0` and
- * everything after comes from CI with provenance.
- *
- * This is self-limiting: `0.0.0` can be published exactly once, because
- * a registry refuses a duplicate version.
  *
  * Usage:
  *   bun run scripts/claim-package-names.ts            # dry run (default)
@@ -27,7 +38,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -40,22 +51,20 @@ const BLURB =
   "kernel driver.";
 
 /** README shipped inside each placeholder. */
-function readme(registry: string, real: string): string {
+function placeholderReadme(): string {
+  // Wording follows crates.io's guidance for placeholder crates: say
+  // plainly that it is functionally empty, exists to reserve the name,
+  // and should not be used.
   return `# ghostcom
 
-**This ${registry} \`0.0.0\` is a placeholder.** It exists only to claim
-the name so that trusted publishing can be configured on the package.
-It contains no working code — do not install it.
+**This crate is functionally empty. It exists to reserve the crate name
+and should not be used.**
 
-The first real release is \`0.1.0\`, published from CI with provenance.
+It is published at \`0.0.0\` so that trusted publishing can be configured
+on the crate; the first real release is \`0.1.0\`, published from CI with
+provenance.
 
 ${BLURB}
-
-Install instead:
-
-\`\`\`
-${real}
-\`\`\`
 
 Source, documentation and releases: ${REPO}
 `;
@@ -122,33 +131,50 @@ function run(cmd: string, args: string[], cwd: string): boolean {
   return r.status === 0;
 }
 
-// ── npm ───────────────────────────────────────────────────────
+// ── npm: publish the REAL package at 0.0.0 ───────────────────
 
-function stageNpm(): string {
-  const dir = path.join(STAGE, "npm");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+const NODE_DIR = path.join(ROOT, "node");
 
-  writeFileSync(
-    path.join(dir, "package.json"),
-    JSON.stringify(
-      {
-        name: "ghostcom",
-        version: "0.0.0",
-        description: `${BLURB} Placeholder — see ${REPO}`,
-        license: "MIT",
-        repository: { type: "git", url: `git+${REPO}.git` },
-        homepage: REPO,
-        // No "files", no "main": there is nothing to run. Keeping the
-        // stub inert means nobody can accidentally depend on it.
-        keywords: ["serial", "com-port", "virtual-serial", "windows"],
-      },
-      null,
-      2,
-    ) + "\n",
+/**
+ * Temporarily set node/package.json to 0.0.0 and hand back a restore
+ * function.
+ *
+ * npm forbids reserving a name with a non-functional package, so the
+ * claim has to be the genuine binding. The only thing altered is the
+ * version, and it is always put back — including when the publish
+ * fails.
+ */
+function withVersion0(): () => void {
+  const pkgPath = path.join(NODE_DIR, "package.json");
+  const original = readFileSync(pkgPath, "utf8");
+  const parsed = JSON.parse(original);
+  console.log(
+    `\n  temporarily setting node/package.json ${parsed.version} -> 0.0.0`,
   );
-  writeFileSync(path.join(dir, "README.md"), readme("npm", "npm install ghostcom"));
-  return dir;
+  parsed.version = "0.0.0";
+  writeFileSync(pkgPath, JSON.stringify(parsed, null, 2) + "\n");
+  return () => {
+    writeFileSync(pkgPath, original);
+    console.log("  restored node/package.json version");
+  };
+}
+
+/** The real package must actually be built, or the claim ships nothing. */
+function assertNodeBuilt(): boolean {
+  const needed = [
+    path.join(NODE_DIR, "dist", "index.js"),
+    path.join(NODE_DIR, "addon", "ghostcom.node"),
+  ];
+  const missing = needed.filter((f) => !existsSync(f));
+  if (missing.length) {
+    console.error(
+      "\n  npm claim needs the package built first — missing:\n" +
+        missing.map((m) => `    ${path.relative(ROOT, m)}`).join("\n") +
+        "\n  Run: bun run build:node",
+    );
+    return false;
+  }
+  return true;
 }
 
 // ── crates.io ─────────────────────────────────────────────────
@@ -179,10 +205,7 @@ readme = "README.md"
 //! See ${REPO}
 `,
   );
-  writeFileSync(
-    path.join(dir, "README.md"),
-    readme("crates.io", "cargo add ghostcom"),
-  );
+  writeFileSync(path.join(dir, "README.md"), placeholderReadme());
   return dir;
 }
 
@@ -218,9 +241,10 @@ if (npmState === "taken" || cratesState === "taken") {
   );
 }
 
-const npmDir = stageNpm();
 const cargoDir = stageCargo();
-console.log(`\nStaged placeholders under ${path.relative(ROOT, STAGE)}/`);
+console.log(
+  `\nStaged the crates.io placeholder under ${path.relative(ROOT, STAGE)}/`,
+);
 
 let ok = true;
 
@@ -230,8 +254,18 @@ let ok = true;
 // is the real gate and will reject a duplicate.
 if (npmState === "taken") {
   console.log("\n  skipping npm — name already taken");
+} else if (!assertNodeBuilt()) {
+  ok = false;
 } else {
-  ok = run("npm", ["publish", "--access", "public"], npmDir) && ok;
+  // The REAL package, at 0.0.0. npm treats a non-functional
+  // name-reserving publish as a Terms of Use violation.
+  console.log("\n  npm: publishing the real node/ package at 0.0.0");
+  const restore = PUBLISH ? withVersion0() : () => {};
+  try {
+    ok = run("npm", ["publish", "--access", "public"], NODE_DIR) && ok;
+  } finally {
+    restore();
+  }
 }
 
 if (cratesState === "taken") {
