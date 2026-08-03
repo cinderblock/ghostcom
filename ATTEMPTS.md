@@ -1712,3 +1712,67 @@ regression). Everything else green — e2e 8/8, compat 5/5, enumeration
 5/5, robustness 5/5, port-selection 3/3, port-scaling 6/6,
 error-injection 11/11, throughput 5/5, serialport-pkg.node 4/4,
 suite-hygiene 1/1.
+
+---
+
+## 2026-08-03 — Pend/resume deadlock on writes larger than the ring (v0.49.4.0)
+
+A bug I introduced the same day in the pend/resume rework (see the
+2026-08-02 throughput entry), found and fixed before it shipped
+anywhere. Worth recording because the *reason it hid* is structural.
+
+### Symptom
+
+Any single write larger than `GCOM_RING_BUFFER_SIZE` hangs forever.
+Exactly one ring-full is delivered, then nothing.
+
+```
+WriteFile(262144) returned=false err=997 (IO_PENDING)
+  t+50:   inQ=0 outQ=0 companionGot=65535
+  t+1000: inQ=0 outQ=0 companionGot=65535
+RESULT n=-1/262144 gor=false ... after 15020ms
+```
+
+### Cause
+
+The write path drains the ring straight into a pending peer read, so
+immediately after pending, **the ring is empty**. The only caller of
+`GcomDrainWritesToRing` was `GcomComEvtRead` / `GcomCompEvtRead`, and
+only on the `bytesRead > 0` branch — i.e. a peer read that finds data.
+That can never happen while the ring sits empty waiting on the pended
+write. Nothing resumed it.
+
+### Fix
+
+Both write paths call `GcomDrainWritesToRing` immediately after
+`WdfRequestForwardToIoQueue` succeeds, so a request whose space was
+freed by its own drain-to-reads continues at once.
+
+### Why nothing caught it
+
+**Every test in the suite wrote in chunks of 32 KB or smaller.** A
+32 KB write into a 64 KB ring always fits, so it never pends — the
+driver's entire pend/resume path was uncovered. The bug only surfaced
+because a throughput chunk size was raised to 256 KB during an unrelated
+experiment.
+
+Added `node/tests/large-write.test.ts`: a write that fits (baseline)
+plus a single write 4× the ring, asserting both the completion count
+and the content. The payload is a byte *pattern*, not a constant fill —
+a constant would not catch a duplicated or misordered resume chunk.
+
+### The diagnostic that cracked it
+
+`ClearCommError`'s `COMSTAT.cbOutQue` is `AmountInOutQueue`, which the
+driver fills from `GcomRingReadAvailable(&pp->ComToCompanion)`. It is a
+direct window into ring occupancy from user mode, no debugger needed.
+`outQ=0` with the write still pending was what turned "somewhere in the
+driver" into "the resume trigger is on the wrong side".
+
+### Do not
+
+- Do not assume a write path is covered because throughput tests pass.
+  Sustained-throughput tests chunk their writes to fit the ring and will
+  never exercise pending.
+- Do not remove `large-write.test.ts` from `scripts/run-tests.ts`. It is
+  the only coverage of pend/resume.
