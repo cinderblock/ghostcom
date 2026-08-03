@@ -110,6 +110,60 @@ and third-party COM-port notifiers unusable while the suite runs.
 That is what `GCOM_TEST_CREATE_DELAY_MS` exists to soften. It does not
 change what the driver does; it only spaces the broadcasts out.
 
+### The suite was reporting failures as passes — twice over
+
+**(a) The runner trusted the child's exit code.** Seven test files end
+with:
+
+```js
+afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+```
+
+The hack is necessary — the addon's thread-safe functions keep the event
+loop alive, so the process would hang after the last test (and
+`robustness.test.ts` notes that removing it "caused stale symlinks").
+But it hard-codes status **0** and races bun's own shutdown. A failing
+file spends longer printing diagnostics and flushing the JUnit reporter,
+so the 2-second timer is *more* likely to win exactly when it must not.
+
+`error-injection.test.ts` failed **9 of 9** tests, printed no summary,
+wrote no JUnit XML at all, and was counted as a pass.
+
+The idiom cannot be repaired in place — verified against bun 1.3.0:
+
+```
+PROBE process.exitCode = undefined
+ 1 fail
+```
+
+`process.exitCode` is still `undefined` inside `afterAll`, so a test file
+has no way to learn its own verdict before forcing the exit.
+
+Fix: the runner reads the JUnit XML the reporter actually wrote and
+treats a **missing** XML as a failure. It counts `<testcase>` /
+`<failure>` / `<error>` *elements* rather than scraping the `tests=""` /
+`failures=""` attributes — bun nests `<testsuite>` inside `<testsuite>`
+and repeats those attributes at every level (a naive scrape
+triple-counts), while node's reporter leaves the root `<testsuites>`
+bare and puts them on the children. Element counts are unambiguous under
+both.
+
+**(b) The hygiene check had silently no-op'd since the restructure.**
+`suite-hygiene.test.ts` resolved its report file via
+`path.resolve(import.meta.dir, "..", "allure-results", ...)`. That was
+correct when the tests lived at `tests/`; since they moved to
+`node/tests/` it points at `node/allure-results/`, which never exists.
+Every run therefore took the "standalone invocation" skip branch and
+reported green without checking anything.
+
+Fix: the runner passes the authoritative path in `GCOM_HYGIENE_FILE`,
+and a missing file *under the runner* is now a hard failure rather than
+a skip. The fallback derivation was corrected to two levels of `..`.
+
+Both bugs share a root cause with the `Personal Projects` path bugs:
+**a failure mode whose symptom is silence.** The suite's summary now
+names each failing file and the reason, instead of printing a bare count.
+
 ### Transient COM_OPEN failure in e2e
 
 One `e2e.test.ts` run failed on COM_OPEN, then passed 8/8 on re-run with
@@ -117,6 +171,76 @@ no code change. Not yet reproduced deterministically. Suspected to be the
 async-PDO-teardown race (`destroyPort` returns before Windows finishes
 retiring the child PDO and the `\DosDevices\COM<N>` symlink), but
 unproven.
+
+## The actual failures (paced run, 2026-08-02)
+
+Files: 9 bun + 1 node + hygiene. Genuine failures below; everything else
+green (`e2e` 8/8, `compat` 5/5, `enumeration` 5/5, `robustness` 5/5,
+`port-selection` 3/3, `port-scaling` 6/6, `serialport-pkg.node` 4/4).
+
+### 1. `error-injection.test.ts` — 9 of 9 fail (was invisible)
+
+Every injected error reads back as **0** on the COM side:
+
+```
+expect(errors & SERIAL_ERROR_FRAMING).toBe(SERIAL_ERROR_FRAMING)
+  Expected: 8   Received: 0
+expect(errors & SERIAL_ERROR_QUEUEOVERRUN).toBe(SERIAL_ERROR_QUEUEOVERRUN)
+  Expected: 1   Received: 0
+```
+
+Affects framing, parity, UART overrun, queue overrun, break, the
+multi-error OR, latch-across-injections, clear-on-read, and the RX drop
+policy. `clearCommErrors` returns 0 in all cases, so nothing injected
+via the companion is reaching the COM side's error mask at all. Not yet
+root-caused. Note `.claude/CLAUDE.md` records "23/23 core tests passing
+as of v0.48.3", so this may be a regression rather than never-worked.
+
+### 2. `throughput.test.ts` — 5 of 5 fail, two distinct symptoms
+
+**Short write, always exactly one byte:**
+
+```
+COM WriteFile short: wrote 32767/32768 at offset 327680
+```
+
+Traced to the ring buffer. `driver/windows/src/driver.h:48` sets
+`GCOM_RING_BUFFER_SIZE` to 64 KB, and `ringbuf.h:112` is the classic
+wasted-slot circular buffer:
+
+```c
+/* Leave one byte unused to distinguish full from empty. */
+return Ring->Size - 1 - GcomRingReadAvailable(Ring);
+```
+
+So real capacity is 65535, not 65536. When the reader is one 32 KiB
+chunk behind, free space is `65535 - 32768 = 32767` — one byte short,
+deterministically, because both the ring and the chunk are powers of
+two. The driver is reporting honestly; a short write is legal for a
+serial port and a robust writer must loop. So this is **primarily a test
+bug** (the test treats any short write as fatal).
+
+There is a genuine product wart alongside it though:
+`comport.c:1068-1069` advertise `MaxTxQueue`/`MaxRxQueue` as
+`GCOM_RING_BUFFER_SIZE` (65536) when only 65535 is ever usable.
+
+**Missing tail bytes, then a stall:**
+
+```
+drain timeout: got 2097136/2097152 bytes in 15000ms      (16 short of 2 MiB)
+drain timeout: got 20971361/20971520 bytes in 30000ms   (159 short of 20 MiB)
+```
+
+Opposite direction (companion → COM) from the short-write symptom, so
+not obviously the same cause. Fifteen seconds to not deliver the last 16
+bytes reads like a missed wakeup on a final partial fragment rather than
+slowness. **Not root-caused — do not assume the short-write explanation
+covers this one.**
+
+### 3. `serialport-pkg.bun.test.ts` — 2 of 4 fail (known, expected)
+
+Bun's loop isn't woken by `uv_async_send` from a `CreateThread` thread.
+Tracked deliberately so we notice when Bun fixes it.
 
 ## Progress log
 
@@ -127,9 +251,17 @@ unproven.
 - [x] Confirm `e2e.test.ts` passes 8/8 and the `createPort` driver
       pre-check did not regress the hot path.
 - [x] Add dev-only pacing knobs with scaled timeout budgets.
-- [ ] **Current step:** clean full run with pacing → read the Allure
-      report → name the failing files and classify each.
-- [ ] Decide per failure: product bug / known limitation / flake.
+- [x] Clean full run with pacing; failing files named and classified
+      (see *The actual failures* above).
+- [x] Fix the two silent-green harness bugs; verify `judge()` against
+      five cases including the exact masked one, and verify the hygiene
+      test fails loudly on a bad path, skips standalone, and passes for
+      real under the runner. Committed as `3e33ad0`.
+- [ ] **Current step:** root-cause `error-injection` — 9/9 failing with
+      every error mask reading 0.
+- [ ] Root-cause the throughput tail-byte stall (16/159 bytes).
+- [ ] Decide whether the throughput short-write assertion is the test's
+      bug (probably) and fix the advertised MaxTxQueue/MaxRxQueue.
 - [ ] Push the backlog of commits so CI runs for the first time.
 
 ## Open questions for the user
