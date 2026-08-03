@@ -178,7 +178,21 @@ Files: 9 bun + 1 node + hygiene. Genuine failures below; everything else
 green (`e2e` 8/8, `compat` 5/5, `enumeration` 5/5, `robustness` 5/5,
 `port-selection` 3/3, `port-scaling` 6/6, `serialport-pkg.node` 4/4).
 
-### 1. `error-injection.test.ts` — 9 of 9 fail (was invisible)
+### 1. `error-injection.test.ts` — RESOLVED, 11/11 pass (`74e34ff`)
+
+**Not a driver bug.** All four bindings shipped the Win32 `CE_*` numbers
+under the kernel's `SERIAL_ERROR_*` names, so `injectErrors({framing})`
+actually injected a queue overrun. Originated in `ioctls.h`, which
+documented the `CE_*` values while attributing them to `ntddser.h`;
+every binding and the test mirrored it. Full detail, including the raw
+inject→read table that identified it, is in the ATTEMPTS.md entry dated
+2026-08-02. Two further test-only bugs in the same file: `rxQueuedBytes()`
+consumed the latched errors via its own read-and-clear `ClearCommError`,
+and the `process.exit(0)` hard exit suppressed the JUnit XML entirely.
+
+Original symptoms retained below for searchability.
+
+### 1a. `error-injection.test.ts` — 9 of 9 fail (was invisible)
 
 Every injected error reads back as **0** on the COM side:
 
@@ -257,9 +271,14 @@ Tracked deliberately so we notice when Bun fixes it.
       five cases including the exact masked one, and verify the hygiene
       test fails loudly on a bad path, skips standalone, and passes for
       real under the runner. Committed as `3e33ad0`.
-- [ ] **Current step:** root-cause `error-injection` — 9/9 failing with
-      every error mask reading 0.
-- [ ] Root-cause the throughput tail-byte stall (16/159 bytes).
+- [x] Root-cause `error-injection`. Was wrong `SERIAL_ERROR_*` constants
+      in all four bindings (a shipping bug, not just a test bug), plus a
+      read-and-clear misuse and the XML-suppressing hard exit. 11/11 now
+      pass. `74e34ff`, ATTEMPTS.md entry 2026-08-02.
+- [ ] **Current step:** root-cause the throughput tail-byte stall
+      (16 bytes short of 2 MiB, 159 short of 20 MiB, then a 15-30s
+      stall). Do NOT assume the short-write finding explains it — it is
+      the opposite direction.
 - [ ] Decide whether the throughput short-write assertion is the test's
       bug (probably) and fix the advertised MaxTxQueue/MaxRxQueue.
 - [ ] Push the backlog of commits so CI runs for the first time.
@@ -270,6 +289,25 @@ Tracked deliberately so we notice when Bun fixes it.
    green suite, or allow the known `serialport-pkg.bun` failure as an
    expected-failure entry? *Recommendation: allow it explicitly, so an
    unexpected failure still breaks the build.*
+
+## The `process.exit(0)` hack — status
+
+Six files still carry
+`afterAll(() => { setTimeout(() => process.exit(0), 2000); })`:
+`compat`, `e2e`, `enumeration`, `port-scaling`, `port-selection`,
+`serialport-pkg.bun`. They currently win the race and do write XML, so
+they are not actively lying — but they are one slow diagnostic away from
+it, and the runner's missing-XML check is the only thing standing behind
+them.
+
+`error-injection` proved the hack is now unnecessary: removing it, the
+file exits cleanly with the correct status and writes its XML. The
+addon teardown that originally required it appears to have been fixed by
+the v0.49.1.x deferred-destroy work. `robustness.test.ts` already
+removed it (its comment notes it "caused stale symlinks").
+
+Worth removing from the remaining six, one at a time, verifying each
+exits without hanging. Not done yet.
 
 ## Things not to do
 
