@@ -226,6 +226,46 @@ jobs:
   #    compile against the `unsupported` backend and exit with a clear
   #    message at runtime. This is what stops Windows-only code leaking
   #    into the platform-neutral layers.
+  # ── Cross-binding API parity. Rust, Python and Go were built to
+  #    mirror one another; nothing enforced that until this job. Needs
+  #    all three toolchains, so it is its own job rather than bolted
+  #    onto one of theirs.
+  api-parity:
+    name: API parity (rust/python/go)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: false
+
+      # The CLI half of the check reads `--help`, so the Rust binary has
+      # to exist.
+      - name: Build the Rust CLI
+        run: cargo build --release --features cli
+        working-directory: rust
+
+      - name: Check parity
+        run: bun run scripts/check-api-parity.ts
+
   # ── Python binding. Pure ctypes, so there is nothing to compile —
   #    "building" is importing it, which runs the wire-struct size
   #    assertions in _wire.py and fails loudly on protocol drift. The

@@ -116,6 +116,26 @@ platform-neutral contract. See
 [`plans/linux-macos-implementation.md`](plans/linux-macos-implementation.md)
 for the design of the Linux and macOS backends.
 
+### Keeping the bindings in sync
+
+Three separate mechanisms, because three different things can drift:
+
+| What drifts | Guard | When it fires |
+|-------------|-------|---------------|
+| Wire struct layout vs `ioctls.h` | size assertions in every binding | Rust: **compile** time. Python/Go: import/init |
+| API surface across bindings | [`scripts/check-api-parity.ts`](scripts/check-api-parity.ts) | CI (`api-parity` job) |
+| CLI subcommands across bindings | same script | CI |
+
+`bun run scripts/check-api-parity.ts` introspects Python and Go for
+real (`dir()` and `go doc`), and reads Rust's public surface from
+source since it has no stable runtime introspection.
+
+**Node is deliberately outside the parity check.** Its API predates the
+others and is event-driven — `createPort()` returning an
+EventEmitter-backed `VirtualPort` — which is idiomatic for the runtime
+and not a shape the others should be forced into. Rust, Python and Go
+were built to mirror each other, so only those three are held to it.
+
 ### Protocol
 
 [`driver/windows/src/ioctls.h`](driver/windows/src/ioctls.h) is the **canonical**
