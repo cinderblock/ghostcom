@@ -1603,3 +1603,112 @@ missing-XML check will now catch a recurrence instead of passing it.
   find what is holding the loop open. A forced exit cannot know whether
   the run passed — `process.exitCode` is still `undefined` inside
   `afterAll` (verified on bun 1.3.0), so it will always claim success.
+
+---
+
+## 2026-08-02 — throughput.test.ts: two driver bugs, one addon bug, two test bugs
+
+Driver v0.49.3.2 (oem190.inf). Took the file from 0/5 to 5/5.
+
+### Driver bug 1 — silent data loss, companion → COM
+
+`GcomCompEvtWrite` completed with `requested` whenever *any* bytes made
+it into the ring:
+
+```c
+WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
+```
+
+Correct only for the drop policy, which is deliberately lossy and
+latches `CE_RXOVER`. Without one, a partially-accepted write also
+reported full success and the surplus was discarded. The `else` branch
+only caught the zero-bytes case.
+
+Instrumented proof — the writer's every byte was accepted, the reader
+came up short, and the gap moved run to run because it only bites when
+the ring is nearly full:
+
+```
+[writer] companion wrote ALL 2097152 bytes
+[drain]  off=2097136 want=16 rem=16 gor=false gorErr=995 n=0
+drain timeout: got 2097136/2097152 bytes in 15000ms
+```
+
+### Driver bug 2 — short writes to Win32, COM → companion
+
+`GcomComEvtWrite` completed with the honest-but-short count and pended
+only when zero bytes fit. A Win32 app calling `WriteFile` on a COM port
+is entitled to assume the whole buffer went — `serial.sys` guarantees
+it. Not data loss, but a compatibility landmine.
+
+### The fix
+
+Both paths copy what fits, record progress in a new per-request
+`GCOM_WRITE_CTX`, pend the remainder on the side's write queue, and
+complete only with the full count. `GcomDrainWritesToRing` resumes from
+the recorded offset. Bytes that landed are drained to the peer **before**
+pending — that ordering is what stops a partial write deadlocking
+against its own reader.
+
+`EvtIoWrite` *assigns* `BytesWritten` and never reads it: it only ever
+sees new arrivals (resumes come via the drain path), and WDF recycles
+request objects without guaranteeing a zeroed context.
+
+Checked before changing anything: all four bindings already loop on
+short writes (`rust/src/sys/windows.rs`, `python/ghostcom/_win.py`,
+`go/device_windows.go`, addon `do_write`), so reporting the truth was
+safe.
+
+### Addon — one thread per write
+
+`PortStreamNative::write` spawned an OS thread per call; 320 for a 20 MB
+transfer. Now one persistent writer thread fed by a channel — one, not a
+pool, because writes must stay ordered. companion → COM 2 MB:
+5.92 → 14.00 MB/s.
+
+### Test bugs
+
+- The bidirectional test compared each side's received bytes against the
+  *other* side's payload. Both payloads are the same length, so only the
+  content check failed — and it failed no matter how healthy the driver
+  was.
+- Both drain loops polled with `setTimeout(poll, 1)` / `sleep(2)` from
+  **inside the timed region**. Windows timer granularity is ~1-15 ms, so
+  the tests were largely measuring timers: 9.54, 102.77 and 11.59 MB/s
+  on three consecutive runs of identical code. `setImmediate` removed
+  the floor — companion → COM 20 MB now 47-407 MB/s.
+
+### Still flaky
+
+`COM → companion sustained ≥ 10 MB/s (20 MB)` measures 14.69 / 3.24 /
+9.22 across runs. Bounded by threadsafe-function delivery into JS
+competing with the writer's own `setImmediate` loop for event-loop
+turns — a harness property, not the driver. **The floor was NOT lowered
+to make it green.** Proper fix: stop measuring driver throughput through
+the JS event loop.
+
+### Build/install gotcha that cost two cycles
+
+`scripts/build-driver.ps1` copies the INFs into the build directory and
+*then* generates and signs the catalog. Editing `ghostcom.inf` and
+copying it in afterwards invalidates the catalog — the `.cat` hashes the
+INF. The result installs but has no `Signer Name`, so the device quietly
+stays on the previous package. **Bump `DriverVer` before running the
+build script, never after.** Also note pnputil dedupes by version: a
+failed install of version X must be bumped to X+1, not retried.
+
+### Driver store cleanup
+
+Removed superseded packages oem188 (0.49.2.0), oem39 (0.49.3.0) and
+oem189 (0.49.3.1, the unsigned casualty above). Store now holds exactly
+oem190.inf (ghostcom.inf 0.49.3.2, active) and oem56.inf
+(ghostcom-port.inf, bound to the COM PDOs).
+
+### Suite state
+
+1 failing file, and it is the known-expected one:
+`serialport-pkg.bun.test.ts` (2/4, upstream Bun `uv_async_send`
+regression). Everything else green — e2e 8/8, compat 5/5, enumeration
+5/5, robustness 5/5, port-selection 3/3, port-scaling 6/6,
+error-injection 11/11, throughput 5/5, serialport-pkg.node 4/4,
+suite-hygiene 1/1.

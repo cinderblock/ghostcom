@@ -210,7 +210,53 @@ via the companion is reaching the COM side's error mask at all. Not yet
 root-caused. Note `.claude/CLAUDE.md` records "23/23 core tests passing
 as of v0.48.3", so this may be a regression rather than never-worked.
 
-### 2. `throughput.test.ts` — 5 of 5 fail, two distinct symptoms
+### 2. `throughput.test.ts` — RESOLVED except one flake (`769ac0d`, `769488d`)
+
+Four separate defects, two of them real driver bugs.
+
+**Driver — silent data loss (companion → COM).** `GcomCompEvtWrite`
+completed with `requested` whenever *any* bytes entered the ring. Correct
+only for the drop policy (deliberately lossy, latches `CE_RXOVER`);
+without one, a partially-accepted write reported full success and the
+surplus was discarded. Proof:
+
+```
+[writer] companion wrote ALL 2097152 bytes
+[drain]  off=2097136 want=16 rem=16 gor=false gorErr=995 n=0
+```
+
+**Driver — short writes to Win32 (COM → companion).** `GcomComEvtWrite`
+completed with the honest-but-short count. Serial semantics forbid it;
+`serial.sys` never does. Both paths now pend the remainder via a new
+per-request `GCOM_WRITE_CTX` and complete only with the full count.
+Installed as **0.49.3.2 / oem190.inf**.
+
+**Addon — a thread per write.** `PortStreamNative::write` spawned an OS
+thread per call — 320 for a 20 MB transfer. Replaced with one persistent
+writer thread fed by a channel (one, not a pool: writes must stay
+ordered). companion → COM 2 MB: 5.92 → 14.00 MB/s.
+
+**Test — swapped assertions and timer-bound measurement.** The
+bidirectional test compared each side's received data against the *other*
+side's payload; same lengths, so only the content check failed, and it
+failed regardless of driver health. Separately, both drain loops polled
+with `setTimeout(poll, 1)` / `sleep(2)` from *inside the timed region* —
+Windows timer granularity is ~1–15 ms, so the tests largely measured
+timers (9.54 / 102.77 / 11.59 MB/s on three consecutive identical runs).
+`setImmediate` removed the floor: companion → COM 20 MB now 47–407 MB/s.
+
+**Still flaky, not fixed:** `COM → companion sustained ≥ 10 MB/s (20 MB)`
+measures 14.69 / 3.24 / 9.22 across runs and often misses the floor. That
+path is bounded by threadsafe-function delivery into JS competing with
+the writer's own `setImmediate` loop for event-loop turns — a harness
+property, not the driver. **The floor was deliberately not lowered to
+make it green.** Proper fix is to stop measuring driver throughput
+through the JS event loop (e.g. time the transfer inside the addon, or
+drain on a thread and report elapsed from there).
+
+Original symptoms retained below.
+
+### 2a. `throughput.test.ts` — 5 of 5 fail, two distinct symptoms
 
 **Short write, always exactly one byte:**
 
