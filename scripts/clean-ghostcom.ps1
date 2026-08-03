@@ -126,6 +126,10 @@ public static class GcomNative {
     [DllImport("msports.dll", SetLastError = true)]
     public static extern int ComDBReleasePort(IntPtr Handle, uint ComNumber);
 
+    [DllImport("msports.dll", SetLastError = true)]
+    public static extern int ComDBClaimPort(
+        IntPtr Handle, uint ComNumber, bool ForceClaim, out bool Forced);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint QueryDosDeviceW(
         string lpDeviceName, [Out] char[] lpTargetPath, uint ucchMax);
@@ -660,6 +664,50 @@ foreach ($f in $actionable) {
 # Re-read the arbiter so the report records what actually came free rather
 # than assuming it worked.
 $claimsAfter = Get-ComDbClaims
+
+# ComDB is a flat 256-bit bitmap with no refcount, so a number claimed by
+# BOTH a phantom and a real adapter loses its bit the moment the phantom
+# goes. The adapter keeps working -- PortName is what names it -- but the
+# arbiter now thinks the number is free and will hand it to the next
+# device that asks, which is a duplicate COM port waiting to happen.
+#
+# Scan-OrphanComDb already refuses to release a claim any devnode owns,
+# but that guard only covers the explicit -ReleaseOrphanComDb path. The
+# phantom-removal path releases claims implicitly via pnputil and bypasses
+# it entirely. So re-assert anything a surviving devnode still owns.
+$reclaimed = @()
+$reclaimFailed = @()
+$ownersAfter = @(Get-AllPortNameOwners | Select-Object -ExpandProperty Number -Unique)
+$toReclaim = @($ownersAfter | Where-Object { $claimsAfter -notcontains $_ } | Sort-Object)
+
+if ($toReclaim.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Re-claiming COM numbers still owned by a devnode..." -ForegroundColor Yellow
+    $h = [IntPtr]::Zero
+    $rc = [GcomNative]::ComDBOpen([ref]$h)
+    if ($rc -ne 0) {
+        Write-Host "  ComDBOpen failed ($rc) -- could not re-claim: $($toReclaim -join ', ')" -ForegroundColor Red
+        $reclaimFailed = $toReclaim
+    } else {
+        try {
+            foreach ($n in $toReclaim) {
+                $forced = $false
+                $rc = [GcomNative]::ComDBClaimPort($h, [uint32]$n, $false, [ref]$forced)
+                if ($rc -eq 0) {
+                    $reclaimed += $n
+                    Write-Host "  reclaimed COM$n" -ForegroundColor Green
+                } else {
+                    $reclaimFailed += $n
+                    Write-Host "  FAILED    COM$n (ComDBClaimPort rc=$rc)" -ForegroundColor Red
+                }
+            }
+        } finally { [void][GcomNative]::ComDBClose($h) }
+    }
+    $claimsAfter = Get-ComDbClaims
+}
+
+# "Freed" must not count numbers we handed straight back, or the summary
+# claims to have released a real adapter's reservation.
 $freed = @($claims | Where-Object { $claimsAfter -notcontains $_ })
 
 $reportObj["outcome"] = [ordered]@{
@@ -667,6 +715,8 @@ $reportObj["outcome"] = [ordered]@{
     removed          = @($actionable | Where-Object { $_.Removed }).Count
     failed           = @($actionable | Where-Object { -not $_.Removed }).Count
     comDbFreed       = $freed
+    comDbReclaimed   = $reclaimed
+    comDbReclaimFailed = $reclaimFailed
     comDbStillClaimed = $claimsAfter
     failures         = @($actionable | Where-Object { -not $_.Removed } | ForEach-Object {
         [ordered]@{ identity = $_.Identity; error = $_.RemoveError }
@@ -685,6 +735,14 @@ Write-Host "-------" -ForegroundColor Cyan
 Write-Host "  removed          : $removed / $($actionable.Count)"
 if ($failed -gt 0) { Write-Host "  failed           : $failed" -ForegroundColor Red }
 Write-Host "  COM numbers freed: $(if ($freed.Count) { $freed -join ', ' } else { '(none)' })"
+if ($reclaimed.Count -gt 0) {
+    Write-Host "  re-claimed       : $($reclaimed -join ', ') (still owned by a devnode)" -ForegroundColor Green
+}
+if ($reclaimFailed.Count -gt 0) {
+    Write-Host "  RECLAIM FAILED   : $($reclaimFailed -join ', ')" -ForegroundColor Red
+    Write-Host "                     Real hardware owns these but the arbiter thinks" -ForegroundColor Red
+    Write-Host "                     they are free. Expect duplicate COM ports." -ForegroundColor Red
+}
 if ($reportOnly.Count -gt 0) {
     Write-Host "  needs manual fix : $($reportOnly.Count) (see report)" -ForegroundColor Yellow
 }
@@ -717,5 +775,5 @@ if (-not $Uninstall) {
 }
 Write-Host ""
 
-if ($failed -gt 0) { exit 1 }
+if ($failed -gt 0 -or $reclaimFailed.Count -gt 0) { exit 1 }
 exit 0
