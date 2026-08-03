@@ -1776,3 +1776,113 @@ driver" into "the resume trigger is on the wrong side".
   never exercise pending.
 - Do not remove `large-write.test.ts` from `scripts/run-tests.ts`. It is
   the only coverage of pend/resume.
+
+---
+
+## 2026-08-03 — Cleaning phantoms silently strips real hardware's ComDB claim
+
+69 phantom `GCOM\COMPORT` devnodes were cleared off this machine with
+`scripts/clean-ghostcom.ps1`. The cleanup worked (69/69 removed), but it
+exposed a hazard in the tool that nobody had hit before, because this was
+the first cleanup where a phantom's COM number **collided with a real
+device's**.
+
+### The setup
+
+All 69 phantoms shared one parent hash (`1&431A56F&1`) and their
+`leakedAt` timestamps clustered on the evening of 2026-08-02 — the
+`t3code/windows-driver-cpp-port` worktree's test runs. This is the
+ordinary residue documented in the 2026-08-02 entry, not crash debris.
+
+Notably the bus devnode that fathered them was **already gone**, so the
+69 children were true orphans: nothing could ever re-enumerate them back
+to `Present`, and no PnP teardown would ever reclaim them. They can only
+be removed explicitly.
+
+**The controller enumerates as `ROOT\SYSTEM\000N`, not `ROOT\GhostCOM`.**
+Searching for the latter finds nothing and makes it look like the driver
+is unloaded when it is fine — the live one here was `ROOT\SYSTEM\0004`,
+`Status=OK`. Match on `FriendlyName -match 'GhostCOM'` instead, which is
+what `uninstall-driver.ps1:35-48` already does. The `1&431A56F&1` parent
+hash on all 69 phantoms belongs to an *earlier* controller instance that
+was removed and replaced by 0004; that replacement is what orphaned them.
+
+### The hazard
+
+ComDB before cleanup claimed 69 numbers. Three of them — **COM4, COM5,
+COM8** — were claimed by a GhostCOM phantom *and* by a real adapter at
+the same time:
+
+```
+COM4  <- GCOM phantom  +  USB-SERIAL CH340        +  ESP32 (VID_303A)
+COM5  <- GCOM phantom  +  ESP32 x2
+COM8  <- GCOM phantom  +  USB-SERIAL CH340K
+```
+
+`pnputil /remove-device` on a phantom releases its ComDB claim as a side
+effect (msports' removal path calls `ComDBReleasePort`). **ComDB is a
+flat 256-bit bitmap with no refcount.** So removing the phantom holding
+COM4 cleared bit 4 outright, even though two real devices still had
+`PortName = COM4` in their `Device Parameters`.
+
+Measured immediately after the run:
+
+```
+ComDB claimed: 3            <- 4, 5 and 8 gone
+PortName owners still present: 3, 4, 4, 5, 5, 8
+```
+
+The adapters keep working — `PortName` is what names them, not ComDB —
+but the arbiter now believes 4, 5 and 8 are free and will hand them to
+the next device that asks. That is a genuine duplicate-COM-port waiting
+to happen, and it is *worse* than the squatting problem the cleanup was
+meant to solve.
+
+### Why `clean-ghostcom.ps1` does not catch this
+
+The script is careful about ComDB in one direction only. `Scan-OrphanComDb`
+refuses to release a claim that any devnode owns, including non-present
+ones, and `Get-AllPortNameOwners` exists precisely to protect unplugged
+adapters. But that guard governs the **`-ReleaseOrphanComDb` path**. The
+`PhantomDevnode` path releases claims *implicitly*, via pnputil, and is
+never checked against the owner list.
+
+So the protection is bypassed by the code path that actually runs on
+every cleanup.
+
+### Repair
+
+`msports.dll!ComDBClaimPort` re-asserts a bit without touching the
+registry format directly (same reasoning as the script's existing
+comment — msports owns that format):
+
+```powershell
+[DllImport("msports.dll")] int ComDBOpen(out IntPtr h);
+[DllImport("msports.dll")] int ComDBClaimPort(IntPtr h, uint port, bool force, out bool forced);
+[DllImport("msports.dll")] int ComDBClose(IntPtr h);
+```
+
+Claiming 4, 5, 8 returned `rc=0, forced=False` for each (`rc=32`,
+`ERROR_SHARING_VIOLATION`, would mean already claimed). Final state is
+`ComDB = 3,4,5,8` — exactly the real hardware, and COM1/2/6/7/9-20 free
+again for the first time in weeks.
+
+### Fix to make
+
+`clean-ghostcom.ps1` should, after the phantom-removal pass, re-claim any
+number that a surviving devnode still owns. The owner inventory it needs
+is already computed (`Get-AllPortNameOwners`); it just has to be consulted
+after removal as well as before, and the P/Invoke block needs
+`ComDBClaimPort` adding alongside `ComDBReleasePort`.
+
+Until that lands, **always re-check ComDB against `Get-AllPortNameOwners`
+after running a cleanup on a machine that has real serial hardware on low
+COM numbers.**
+
+### Do not
+
+- Do not hand-edit the ComDB bitmap in the registry to fix this. Going
+  through `ComDBClaimPort` cannot mis-pack a bit; hand-packing can.
+- Do not assume a cleanup that reports "69/69 removed" left the machine
+  in a good state. Check what it freed against what still owns a
+  `PortName`.
