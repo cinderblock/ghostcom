@@ -99,7 +99,13 @@ function listPortsSafe(): PortSnap[] {
    * problem, it's an environment problem that the test files
    * themselves will surface. */
   try {
-    const addonPath = path.resolve(ROOT, "addon", "ghostcom.node");
+    // node/addon, not addon: the monorepo restructure moved the Node
+    // package under node/. This was missed because the path is built
+    // from quoted segments rather than a slash-joined string, so the
+    // sweep that rewrote every "src/node/..." reference did not see it.
+    // The failure was silent — existsSync returned false, listPortsSafe
+    // returned [], and per-file leak tracking recorded nothing at all.
+    const addonPath = path.resolve(ROOT, "node", "addon", "ghostcom.node");
     if (!existsSync(addonPath)) return [];
     const require_ = createRequire(import.meta.url);
     const n = require_(addonPath) as {
@@ -222,7 +228,13 @@ function runNodeTest(file: string, outFile: string): number {
     [
       "--test",
       "--test-reporter=junit",
-      `--test-reporter-destination=${outFile}`,
+      // Quoted: these spawns use shell:true (bun/allure are .cmd shims
+      // on Windows), and cmd.exe re-parses the joined command line. An
+      // unquoted path containing a space - like this repo's own
+      // 'Personal Projects' - is split into two arguments. That wrote
+      // JUnit XML to a truncated path and made 'allure generate'
+      // create a stray directory next to the repo.
+      `--test-reporter-destination="${outFile}"`,
       "--test-reporter=spec",
       "--test-reporter-destination=stdout",
       file,
@@ -339,7 +351,7 @@ for (const file of TESTS) {
       file,
       "--timeout", "30000",
       "--reporter=junit",
-      `--reporter-outfile=${outFile}`,
+      `--reporter-outfile="${outFile}"`,
     ],
     {
       stdio: "inherit",
@@ -475,7 +487,7 @@ console.log(`\n── ${HYGIENE_TEST} ──`);
       HYGIENE_TEST,
       "--timeout", "10000",
       "--reporter=junit",
-      `--reporter-outfile=${outFile}`,
+      `--reporter-outfile="${outFile}"`,
     ],
     {
       stdio: "inherit",

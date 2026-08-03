@@ -91,7 +91,11 @@ if (histSource) {
 //    `process.env` to child processes.
 const r = spawnSync(
   "allure",
-  ["generate", RESULTS_DIR, "-o", REPORT_DIR, "--clean"],
+  // Quoted for the same reason as run-tests.ts: shell:true means
+  // cmd.exe re-parses these, and an unquoted path containing a space
+  // is split. That is how a stray directory got created beside the
+  // repo, with --clean wiping whatever it found there.
+  ["generate", `"${RESULTS_DIR}"`, "-o", `"${REPORT_DIR}"`, "--clean"],
   { stdio: "inherit", shell: true, env: { ...process.env } },
 );
 if (r.status !== 0) {
