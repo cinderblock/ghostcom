@@ -1,0 +1,212 @@
+# Host COM cleanup, and adopting VM-based driver testing on master
+
+**Status:** Phase 1 (host cleanup) **done**. Phase 2 (VM adoption) awaiting a
+scope decision — see "Open questions".
+
+---
+
+## Goal
+
+Two things, one root cause.
+
+1. **Clean 69 phantom COM devices off the host.** They squatted COM1–65,
+   95–97, 222, 250, colliding with the CH340 / CH340K / FTDI / ESP32
+   adapters that live on COM3/4/5/8.
+2. **Move driver testing into a VM**, so the host stops accumulating this
+   damage in the first place. Every test run on the host leaks devnodes
+   and COM numbers — this is a known, filed driver bug, not test debris.
+
+The link between them: phantoms are the *symptom*. Testing on the host is
+the *cause*. Cleaning without moving testing off the host just resets a
+counter that refills.
+
+---
+
+## Environment / context
+
+- Host: Windows 11 Pro N 26200, testsigning ON, Secure Boot OFF.
+- Driver loaded and healthy: service `GhostCOM` RUNNING, controller
+  devnode `ROOT\SYSTEM\0004`, `Status=OK`.
+- **The controller enumerates as `ROOT\SYSTEM\000N`, not `ROOT\GhostCOM`.**
+  Searching for the latter finds nothing and looks like the driver is
+  unloaded. Match on `FriendlyName -match 'GhostCOM'`.
+- VM `GhostCOM-Test` exists (Gen2, Secure Boot off, `Default Switch`,
+  checkpoints `clean` and `pre-deploy 2026-07-31 22:46`).
+- Relevant worktrees:
+  - `C:\Users\camer\git\Personal Projects\node-null` — master.
+  - `C:\Users\camer\.t3\worktrees\node-null\t3code-e426c5b3` — branch
+    `t3code/windows-driver-cpp-port`, **has uncommitted work in
+    `comport.cpp`**; another session is active there. Do not disturb it.
+
+---
+
+## Decisions already made (don't re-ask)
+
+- **Use `scripts/clean-ghostcom.ps1`, don't rewrite it.** It already scans
+  six layers, protects third-party COM claims including unplugged
+  adapters, and writes a forensic report. It was purpose-built for this.
+- **Never hand-edit the ComDB registry bitmap.** Go through
+  `msports.dll!ComDB*`. msports owns that format; hand-packing can corrupt
+  it. (This is the script's own stated reasoning, and it is right.)
+- **The VM scripts on the branch are NOT entangled with the C++ port** and
+  should be cherry-picked onto master separately rather than waiting for
+  the migration to land. Verified: no VM script references any `.cpp` file
+  or C++-specific build output, and `build-driver.ps1` is byte-identical
+  to master's.
+
+---
+
+## Phase 1 — host cleanup (DONE)
+
+### What was wrong
+
+69 phantom `GCOM\COMPORT` devnodes, all sharing parent hash `1&431A56F&1`,
+`leakedAt` timestamps clustered on the evening of 2026-08-02 — the
+cpp-port worktree's test runs. The bus devnode that fathered them was
+already gone (replaced by `ROOT\SYSTEM\0004`), making them true orphans:
+nothing could re-enumerate them, and no PnP teardown would reclaim them.
+
+### The trap that was hit
+
+ComDB is a **flat 256-bit bitmap with no refcount**. Three numbers —
+COM4, COM5, COM8 — were claimed by a phantom *and* a real adapter at once:
+
+```
+COM4  <- GCOM phantom + USB-SERIAL CH340 + ESP32 (VID_303A)
+COM5  <- GCOM phantom + ESP32 x2
+COM8  <- GCOM phantom + USB-SERIAL CH340K
+```
+
+`pnputil /remove-device` releases a phantom's claim as a side effect
+(msports calls `ComDBReleasePort`). So cleanup dropped ComDB to `{3}` —
+stripping three reservations real hardware still owned. The adapters kept
+working (`PortName` names them, not ComDB), but the arbiter now believed
+4/5/8 were free and would hand them to the next device that asked. That
+is a duplicate COM port waiting to happen, and worse than the original
+squatting.
+
+**`clean-ghostcom.ps1` did not catch this.** Its `Scan-OrphanComDb` guard
+refuses to release a claim any devnode owns — but that only governs the
+explicit `-ReleaseOrphanComDb` path. The phantom-removal path releases
+claims *implicitly* via pnputil and bypassed the guard entirely, i.e. the
+protection never applied to the code path that runs on every cleanup.
+
+### Outcome
+
+- 69/69 phantoms removed. Ports-class devices: 75 → 6.
+- ComDB: 69 claims → `{3,4,5,8}`, exactly the real hardware.
+- COM1/2/6/7/9–20 free again.
+- Driver verified still healthy afterwards.
+- Backups: `C:\Users\camer\Desktop\ghostcom-cleanup-backup-20260803-163227\`
+  (ComDB, `Enum\GCOM`, SERIALCOMM, device list).
+
+### Fix landed
+
+`2d00837` — `clean-ghostcom.ps1` now re-claims, via `ComDBClaimPort`, any
+number a surviving devnode still owns; "freed" no longer counts numbers
+handed straight back; a failed re-claim is loud and exits non-zero.
+Proven by reproducing the hazard in isolation (released COM8 while its
+CH340K devnode still owned `PortName=COM8`, confirmed the block restored
+it). `414d0a7` documents it in ATTEMPTS.md.
+
+---
+
+## Phase 2 — VM adoption (NOT STARTED)
+
+### What already exists, on the branch only
+
+~2,100 lines of VM automation live on `t3code/windows-driver-cpp-port` and
+are absent from master:
+
+| Script | Lines | State |
+|---|---|---|
+| `build-vm-image.ps1` | 528 | Golden image: ISO → VHDX via DISM, real `unattend.xml`, testsigning baked offline pre-boot. Solid. |
+| `new-test-vm.ps1` | 290 | Differencing VHDX → running VM in ~1s. Marker-file readiness, not heartbeat. |
+| `provision-test-vm.ps1` | 254 | bun + VC++ redist + repo into guest. Two silent failure paths. |
+| `deploy-to-vm.ps1` | 299 | Build, sign, cert-import, install, verify. Fully automated (the stale plan claiming otherwise is wrong). |
+| `smoke-test-vm.ps1` | 185 | 9 functional checks via the Go CLI. **Only script with a correct exit contract.** |
+| `compare-drivers.ps1` | 320 | A/B current vs baseline in the VM. The only thing that runs the suite. |
+| `show-drive-notice.ps1` | 306 | GUI notice during image build. Genuinely done. |
+
+**Roughly 75–80% automated.** Unattended install, testsigning, cert trust,
+driver install and verification are all genuinely hands-off.
+
+### What's missing — the part that matters
+
+1. **`run-tests-in-vm.ps1` does not exist.** Two scripts advertise it as
+   the next step (`provision-test-vm.ps1:41`, `:253`). It has never
+   existed in any commit.
+2. **No checkpoint lifecycle.** `new-test-vm.ps1:219-223` has a comment
+   block promising a baseline checkpoint; **no `Checkpoint-VM` call
+   follows it**. `Restore-VMSnapshot` is never invoked anywhere in the
+   set — it appears only in `Write-Host` strings telling a human to do it.
+   So there is no clean state per run, and no automatic rollback after a
+   bugcheck.
+3. **Results don't come back.** `compare-drivers.ps1` scrapes pass/fail
+   integers off stdout. No JUnit, no Allure, no logs, no crash dumps —
+   everything `run-tests.ts` exists to produce is discarded on the VM path.
+4. **No exit-code contract.** `compare-drivers.ps1` prints `REGRESSION` in
+   red and exits 0. It cannot gate CI.
+5. **Narrower suite.** `compare-drivers.ps1`'s default `-Tests` omits
+   `throughput`, `port-scaling`, `serialport-pkg`, `suite-hygiene`.
+6. **Silent failures** in `provision-test-vm.ps1`: `bun install`'s exit
+   code is stringified for display and never tested (`:221`); the addon
+   load probe is printed and never asserted (`:243`).
+7. **Hidden network dependency** contradicting the "no network needed"
+   design claim — provisioning downloads bun and the VC++ redist inside
+   the guest.
+
+### Proposed sequence
+
+1. Cherry-pick the seven scripts + `plans/driver-test-vm.md` onto a branch
+   off master. They build master's C driver unchanged.
+2. Prune the stale plan doc (its "Known-stale, needs rework" section is
+   falsified by its own progress log).
+3. Write `run-tests-in-vm.ps1`: full `TESTS` list, `Copy-Item -FromSession`
+   for `allure-results/`, nonzero exit on failure, per-file timeout.
+4. Implement the checkpoint lifecycle: real `Checkpoint-VM 'clean'`, and
+   `Restore-VMSnapshot` at the start of each run. Reconcile the
+   timestamped `pre-deploy` name with the `clean` name every doc cites.
+5. Make failures loud: `deploy-to-vm.ps1:284-289` throw instead of warn;
+   fix the bogus `$LASTEXITCODE` check at `:102` (it tests a PowerShell
+   script, so it reads whatever native command ran last inside it);
+   assert provisioning's two silent paths; give `compare-drivers.ps1` an
+   exit code.
+6. Point `bun run test` at the VM path, so the host stops being the
+   default target.
+
+---
+
+## Interim mitigation (cheap, independent of Phase 2)
+
+Until the VM path is the default, the host will keep leaking on every run.
+`run-tests.ts` already has a `runCleanup()` that calls
+`node/tests/cleanup.js` — but that releases *ports*, not the devnodes and
+ComDB claims they leave behind. A post-run `clean-ghostcom.ps1` call would
+stop the host re-accumulating 69 phantoms. Not yet done.
+
+---
+
+## Things not to do
+
+- Don't `sc.exe delete GhostCOM` or `sc.exe stop GhostCOM` — zombie
+  service, unstoppable until reboot. (Standing project rule.)
+- Don't hand-pack the ComDB bitmap.
+- Don't assume a cleanup reporting "69/69 removed" left a good state —
+  check what it freed against what still owns a `PortName`.
+- Don't search for `ROOT\GhostCOM`; the controller is `ROOT\SYSTEM\000N`.
+- Don't disturb the cpp-port worktree's uncommitted `comport.cpp`.
+- Don't wait for the C++ migration to land before adopting the VM scripts.
+  They are independent, and the migration is mid-flight (step 2 of 5) with
+  16 known-red tests.
+
+---
+
+## Open questions for the user
+
+1. **Scope of Phase 2.** Cherry-pick the 75–80% as-is and keep a human in
+   the loop, or also build the missing pieces (items 1–5 above) so a run
+   is genuinely hands-off and CI-gateable? *Recommendation: build the
+   missing pieces — the gap is exactly "does a human have to watch it".*
+2. Should the interim `run-tests.ts` → `clean-ghostcom.ps1` hook land now,
+   independently? *Recommendation: yes, it's small and stops the bleeding.*
