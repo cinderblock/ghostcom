@@ -165,7 +165,11 @@ function startDrainer(
           // the Node event loop, but we also don't idle between reads.
           setImmediate(issueNext);
         } else {
-          setTimeout(poll, 1);
+          /* setImmediate, not setTimeout(1) — see waitForCompanionBytes.
+           * A 1ms timer really costs 1-15ms on Windows, and this poll sits
+           * inside the timed region, so it was measuring the timer rather
+           * than the driver. */
+          setImmediate(poll);
         }
       })();
     }
@@ -373,10 +377,18 @@ describe("GhostCOM — throughput", () => {
           `bytes in ${timeoutMs}ms`,
         );
       }
-      // 2ms is fast enough that a 10 MB/s stream doesn't drift (the
-      // ring buffer absorbs the interval), and slow enough that
-      // polling itself doesn't swamp a CPU core.
-      await sleep(2);
+      /*
+       * setImmediate, not sleep(2). This loop is inside the timed
+       * region, so any timer sleep is measured AS throughput. Windows
+       * timer granularity is ~1-15ms regardless of the requested 2ms,
+       * so a 20 MB transfer in 64 KB chunks spent most of its "transfer
+       * time" waiting on timer ticks: the same test measured 9.54,
+       * 102.77 and 11.59 MB/s on three consecutive runs of identical
+       * code. setImmediate still yields to the event loop — the
+       * companion's onData callbacks arrive via a threadsafe function
+       * and need a turn — but without the timer floor.
+       */
+      await new Promise<void>(r => setImmediate(r));
     }
     return Buffer.concat(compReceivedChunks).subarray(0, target);
   }
@@ -557,8 +569,17 @@ describe("GhostCOM — throughput", () => {
 
     expect(comReceived.length).toBe(TOTAL);
     expect(compReceived.length).toBe(TOTAL);
-    expect(compReceived.equals(compToCom)).toBe(true);
-    expect(comReceived.equals(comToComp)).toBe(true);
+    /*
+     * Mind the crossover: each side receives what the OTHER side sent.
+     * comReceived comes from draining hCom, so it holds compToCom;
+     * compReceived comes from the companion's onData, so it holds
+     * comToComp. These two assertions used to be swapped, which is
+     * unfalsifiable-looking — both payloads are the same length, so only
+     * the content comparison failed, and it failed no matter how healthy
+     * the driver was.
+     */
+    expect(comReceived.equals(compToCom)).toBe(true);
+    expect(compReceived.equals(comToComp)).toBe(true);
     // Per-direction floor: each direction should still clear 1 MB/s
     // even with the other direction contending for the driver.
     expect(perDir).toBeGreaterThanOrEqual(1.0);

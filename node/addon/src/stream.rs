@@ -17,6 +17,7 @@
 //! ```
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -44,6 +45,28 @@ pub struct PortStreamNative {
     data_tsfn: Option<ThreadsafeFunction<Buffer, ErrorStrategy::Fatal>>,
     // Shared with the read thread so it can report errors.
     error_tsfn: Arc<Mutex<Option<ThreadsafeFunction<String, ErrorStrategy::Fatal>>>>,
+    /*
+     * One long-lived writer thread, started on first write.
+     *
+     * This used to spawn a fresh OS thread per write() call. A 20 MB
+     * transfer in 64 KB chunks is 320 writes, so that was 320 thread
+     * creations plus 320 IO-context allocations — the dominant cost on
+     * the companion→COM path, which measured ~5.9 MB/s while the
+     * opposite direction (a plain WriteFile from the caller, no thread
+     * churn) managed 9-29 MB/s.
+     *
+     * Writes must stay strictly ordered, so this is a single thread and
+     * not a pool: two concurrent writers on one port would interleave
+     * their bytes in the ring.
+     */
+    write_tx: Option<Sender<WriteJob>>,
+    write_thread: Option<JoinHandle<()>>,
+}
+
+/// A queued write: the bytes, and the callback to settle when done.
+struct WriteJob {
+    data: Vec<u8>,
+    tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>,
 }
 
 impl PortStreamNative {
@@ -56,6 +79,8 @@ impl PortStreamNative {
             read_thread: None,
             data_tsfn: None,
             error_tsfn: Arc::new(Mutex::new(None)),
+            write_tx: None,
+            write_thread: None,
         }
     }
 }
@@ -113,8 +138,7 @@ impl PortStreamNative {
     /// The callback is invoked when the write completes, following Node.js
     /// convention: callback(null) on success, callback(Error) on failure.
     #[napi]
-    pub fn write(&self, chunk: Buffer, callback: JsFunction) -> Result<()> {
-        let handle = self.handle;
+    pub fn write(&mut self, chunk: Buffer, callback: JsFunction) -> Result<()> {
         let data: Vec<u8> = chunk.to_vec();
 
         // Use CalleeHandled so the JS callback receives (null) on success
@@ -127,28 +151,55 @@ impl PortStreamNative {
                 |ctx: napi::threadsafe_function::ThreadSafeCallContext<()>| Ok(vec![ctx.value]),
             )?;
 
-        // Perform the write on a worker thread to avoid blocking the
-        // JS event loop.
-        thread::Builder::new()
-            .name("gcom-writer".into())
-            .spawn(move || {
-                let result = Self::do_write(handle, &data);
-                match result {
-                    Ok(()) => {
-                        tsfn.call(Ok(()), ThreadsafeFunctionCallMode::NonBlocking);
+        // Start the writer thread on first use. It owns a single IO
+        // context for its whole lifetime, so per-write cost is just a
+        // channel send.
+        if self.write_tx.is_none() {
+            let handle = self.handle;
+            let (tx, rx) = channel::<WriteJob>();
+
+            let thread = thread::Builder::new()
+                .name("gcom-writer".into())
+                .spawn(move || {
+                    // Blocks until the Sender is dropped in shutdown().
+                    while let Ok(job) = rx.recv() {
+                        let result = Self::do_write(handle, &job.data);
+                        match result {
+                            Ok(()) => {
+                                job.tsfn.call(Ok(()), ThreadsafeFunctionCallMode::NonBlocking);
+                            }
+                            Err(e) => {
+                                job.tsfn.call(
+                                    Err(napi::Error::new(
+                                        napi::Status::GenericFailure,
+                                        e.to_string(),
+                                    )),
+                                    ThreadsafeFunctionCallMode::NonBlocking,
+                                );
+                            }
+                        }
                     }
-                    Err(e) => {
-                        tsfn.call(
-                            Err(napi::Error::new(napi::Status::GenericFailure, e.to_string())),
-                            ThreadsafeFunctionCallMode::NonBlocking,
-                        );
-                    }
-                }
-            })
-            .map_err(|e| {
+                })
+                .map_err(|e| {
+                    napi::Error::new(
+                        napi::Status::GenericFailure,
+                        format!("Failed to spawn write thread: {e}"),
+                    )
+                })?;
+
+            self.write_tx = Some(tx);
+            self.write_thread = Some(thread);
+        }
+
+        // Unwrap is safe: the branch above guarantees Some.
+        self.write_tx
+            .as_ref()
+            .unwrap()
+            .send(WriteJob { data, tsfn })
+            .map_err(|_| {
                 napi::Error::new(
                     napi::Status::GenericFailure,
-                    format!("Failed to spawn write thread: {e}"),
+                    "write after stream shutdown".to_string(),
                 )
             })?;
 
@@ -177,6 +228,14 @@ impl PortStreamNative {
 
         // Join the read thread.
         if let Some(thread) = self.read_thread.take() {
+            let _ = thread.join();
+        }
+
+        /* Dropping the sender ends the writer thread's recv() loop.
+         * Join before aborting tsfns so any in-flight write settles its
+         * callback first. */
+        self.write_tx.take();
+        if let Some(thread) = self.write_thread.take() {
             let _ = thread.join();
         }
 
