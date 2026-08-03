@@ -39,6 +39,11 @@ const TESTS = [
   "node/tests/robustness.test.ts",
   "node/tests/port-selection.test.ts",
   "node/tests/error-injection.test.ts",
+  // Writes larger than the 64 KB ring — the only coverage of the
+  // driver's pend/resume path. Every other file writes <=32 KB, which
+  // always fits and never pends, which is how a deadlock there went
+  // unnoticed. See ATTEMPTS.md 2026-08-03.
+  "node/tests/large-write.test.ts",
   // Throughput coverage: sustained 1 MB/s and 10 MB/s in each direction
   // plus bidirectional concurrency. Floor-asserted so regressions fail
   // the suite. Runs before the scaling tests because it owns exactly

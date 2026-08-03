@@ -665,6 +665,27 @@ GcomComEvtWrite(
     } else {
         /* Ring full (or only partly drained) — pend the remainder. */
         st = WdfRequestForwardToIoQueue(Request, pp->ComWriteQueue);
+
+        if (NT_SUCCESS(st)) {
+            /*
+             * Resume immediately if space is already free.
+             *
+             * GcomDrainRingToReads above may have just emptied the ring
+             * straight into a pending companion read. If so, nothing
+             * else would ever restart us: the only other caller of
+             * GcomDrainWritesToRing is GcomCompEvtRead, and it only
+             * fires when a read finds data in the ring — which cannot
+             * happen while the ring sits empty waiting on this very
+             * request. That is a deadlock, and it is invisible to any
+             * test whose writes fit in the ring (a 32 KB write into a
+             * 64 KB ring never pends at all). A single WriteFile larger
+             * than the ring hangs forever without this.
+             */
+            GcomDrainWritesToRing(&pp->ComToCompanion,
+                                  pp->ComWriteQueue,
+                                  pp->CompReadQueue);
+        }
+
         WdfSpinLockRelease(pp->DataLock);
 
         if (!NT_SUCCESS(st)) {

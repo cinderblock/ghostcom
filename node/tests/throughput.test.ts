@@ -295,6 +295,18 @@ describe("GhostCOM — throughput", () => {
   const compReceivedChunks: Buffer[] = [];
   let compReceivedTotal = 0;
 
+  /*
+   * Event-driven waiter for COM->companion bytes, resolved from onData.
+   *
+   * This used to be a poll loop. Two busy loops (this one and the COM
+   * writer's overlapped poll) were then competing for event-loop turns
+   * with the very threadsafe-function callbacks that deliver the data —
+   * so the measurement fought its own subject and swung between 3.24 and
+   * 14.69 MB/s across runs. Resolving from the callback removes one
+   * spinner entirely and leaves delivery event-driven.
+   */
+  let compWaiter: { target: number; resolve: () => void } | null = null;
+
   beforeAll(() => {
     if (!addonAvailable) return;
     native = createRequire(import.meta.url)(addonPath) as NativeAddon;
@@ -330,6 +342,7 @@ describe("GhostCOM — throughput", () => {
     // Reset the shared companion receive buffer for this test.
     compReceivedChunks.length = 0;
     compReceivedTotal = 0;
+    compWaiter = null;
 
     const r = native.createPort(0);
     portNumber = r.portNumber;
@@ -343,6 +356,11 @@ describe("GhostCOM — throughput", () => {
       if (chunk && chunk.length > 0) {
         compReceivedChunks.push(Buffer.from(chunk));
         compReceivedTotal += chunk.length;
+        if (compWaiter && compReceivedTotal >= compWaiter.target) {
+          const w = compWaiter;
+          compWaiter = null;
+          w.resolve();
+        }
       }
     });
     nativeStream.onReadError((msg) => {
@@ -360,8 +378,8 @@ describe("GhostCOM — throughput", () => {
   });
 
   /**
-   * Poll the shared companion-receive buffer until `target` bytes have
-   * arrived, or throw on timeout. Concatenates and trims to exactly
+   * Resolve once `target` bytes have arrived in the shared
+   * companion-receive buffer, or throw on timeout. Concatenates and trims to exactly
    * `target` bytes before returning so callers can do integrity checks
    * without worrying about trailing padding.
    */
@@ -369,26 +387,31 @@ describe("GhostCOM — throughput", () => {
     target: number,
     timeoutMs: number,
   ): Promise<Buffer> {
-    const deadline = Date.now() + timeoutMs;
-    while (compReceivedTotal < target) {
-      if (Date.now() > deadline) {
-        throw new Error(
-          `companion drain timeout: got ${compReceivedTotal}/${target} ` +
-          `bytes in ${timeoutMs}ms`,
-        );
-      }
+    if (compReceivedTotal < target) {
       /*
-       * setImmediate, not sleep(2). This loop is inside the timed
-       * region, so any timer sleep is measured AS throughput. Windows
-       * timer granularity is ~1-15ms regardless of the requested 2ms,
-       * so a 20 MB transfer in 64 KB chunks spent most of its "transfer
-       * time" waiting on timer ticks: the same test measured 9.54,
-       * 102.77 and 11.59 MB/s on three consecutive runs of identical
-       * code. setImmediate still yields to the event loop — the
-       * companion's onData callbacks arrive via a threadsafe function
-       * and need a turn — but without the timer floor.
+       * Wait on the onData callback rather than polling for it.
+       *
+       * The previous version spun here. Combined with the COM writer's
+       * own overlapped poll that put TWO busy loops on the event loop,
+       * both starving the threadsafe-function callbacks that actually
+       * deliver the bytes — so the measurement competed with its own
+       * subject and reported 3.24-14.69 MB/s for identical work. The
+       * single timeout timer below is outside the hot path.
        */
-      await new Promise<void>(r => setImmediate(r));
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          compWaiter = null;
+          reject(new Error(
+            `companion drain timeout: got ${compReceivedTotal}/${target} ` +
+            `bytes in ${timeoutMs}ms`,
+          ));
+        }, timeoutMs);
+
+        compWaiter = {
+          target,
+          resolve: () => { clearTimeout(timer); resolve(); },
+        };
+      });
     }
     return Buffer.concat(compReceivedChunks).subarray(0, target);
   }

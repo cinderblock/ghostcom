@@ -475,6 +475,20 @@ GcomCompEvtWrite(
      */
     if (!dropped && bytesWritten < requested) {
         st = WdfRequestForwardToIoQueue(Request, pp->CompWriteQueue);
+
+        if (NT_SUCCESS(st)) {
+            /*
+             * Same deadlock as the COM side: GcomDrainRingToReads above
+             * may have just emptied the ring into a pending COM read, and
+             * the only other resume trigger (GcomComEvtRead) fires solely
+             * when a read finds data — impossible while the ring is empty
+             * waiting on this request. Resume now if space is free.
+             */
+            GcomDrainWritesToRing(&pp->CompanionToCom,
+                                  pp->CompWriteQueue,
+                                  pp->ComReadQueue);
+        }
+
         WdfSpinLockRelease(pp->DataLock);
 
         if (!NT_SUCCESS(st)) {
