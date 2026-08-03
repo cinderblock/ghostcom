@@ -275,6 +275,9 @@ Tracked deliberately so we notice when Bun fixes it.
       in all four bindings (a shipping bug, not just a test bug), plus a
       read-and-clear misuse and the XML-suppressing hard exit. 11/11 now
       pass. `74e34ff`, ATTEMPTS.md entry 2026-08-02.
+- [x] Remove the forced `process.exit(0)` from all eight files, after
+      measuring that nothing keeps the loop alive. Every file now writes
+      XML and reports its real status. `a1bc0e6`.
 - [ ] **Current step:** root-cause the throughput tail-byte stall
       (16 bytes short of 2 MiB, 159 short of 20 MiB, then a 15-30s
       stall). Do NOT assume the short-write finding explains it — it is
@@ -290,24 +293,41 @@ Tracked deliberately so we notice when Bun fixes it.
    expected-failure entry? *Recommendation: allow it explicitly, so an
    unexpected failure still breaks the build.*
 
-## The `process.exit(0)` hack — status
+## The `process.exit(0)` hack — REMOVED EVERYWHERE (`a1bc0e6`)
 
-Six files still carry
-`afterAll(() => { setTimeout(() => process.exit(0), 2000); })`:
-`compat`, `e2e`, `enumeration`, `port-scaling`, `port-selection`,
-`serialport-pkg.bun`. They currently win the race and do write XML, so
-they are not actively lying — but they are one slow diagnostic away from
-it, and the runner's missing-XML check is the only thing standing behind
-them.
+All eight remaining occurrences are gone. The premise (addon TSFNs keep
+bun's loop alive) was measured before touching anything, using a script
+that exercises every addon capability with full teardown and again with
+**none at all**, relying only on the Drop impls:
 
-`error-injection` proved the hack is now unnecessary: removing it, the
-file exits cleanly with the correct status and writes its XML. The
-addon teardown that originally required it appears to have been fixed by
-the v0.49.1.x deferred-destroy work. `robustness.test.ts` already
-removed it (its comment notes it "caused stale symlinks").
+```
+create-only: exited rc=0 in 1s      signals:     exited rc=0 in 1s
+open:        exited rc=0 in 1s      both:        exited rc=0 in 1s
+stream:      exited rc=0 in 1s      no teardown: exited rc=0 in 1s
+```
 
-Worth removing from the remaining six, one at a time, verifying each
-exits without hanging. Not done yet.
+Nothing holds the loop open. `PortStreamNative::shutdown()` aborts its
+TSFNs, `NativePort::close()` stops the signal watcher and joins its
+thread, and both have `Drop` impls that run even if a test forgets.
+
+`serialport-pkg.node.test.mjs` was the subtlest: its timer was
+`.unref()`'d, so it could never keep the loop alive and could only ever
+*fire* when something else had the process stuck — exiting 0 and hiding
+precisely the hang it was written to guard against.
+
+Each file verified individually (exits on its own, writes XML, correct
+status), then the full suite. **All 11 files now produce XML — 57 Allure
+cases, previously 0** — and `error-injection.test.xml` exists for the
+first time.
+
+### One unexplained observation
+
+During per-file verification, `port-scaling` once exited **127 with no
+XML** at 23s. It did not reproduce: two subsequent isolated runs and the
+full-suite run all gave rc=0, 6/6, XML written. Cause unknown. If it
+recurs, the runner will now catch it (missing XML is a failure) rather
+than pass silently — but it is worth a second look rather than assuming
+it was noise.
 
 ## Things not to do
 

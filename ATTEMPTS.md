@@ -1525,3 +1525,81 @@ Every line is the correct kernel→Win32 translation of what was
   quoted in the Win32-facing docs. They are deliberately different.
 - Do not read `cbInQue` and the error mask in separate
   `ClearCommError` calls.
+
+---
+
+## 2026-08-02 — Removed the forced `process.exit(0)` from every test file
+
+Eight files ended with a variant of
+
+```js
+afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+```
+
+on the premise that the addon's thread-safe functions kept the event
+loop alive after the last test. **That premise no longer holds**, and
+the hack was destructive: `exit(0)` hard-codes SUCCESS and races bun's
+shutdown, so a failing file could exit 0 having written no JUnit XML at
+all. `error-injection.test.ts` lost that race and reported nine failures
+as a pass for months.
+
+### Measured, not assumed
+
+A script exercising every addon capability (port open, stream with
+`onData`/`onReadError`/`resumeReading`, signal watcher) was run with
+full explicit teardown and again with **no teardown at all**, relying
+only on the `Drop` impls:
+
+```
+create-only: exited rc=0 in 1s      signals:     exited rc=0 in 1s
+open:        exited rc=0 in 1s      both:        exited rc=0 in 1s
+stream:      exited rc=0 in 1s      no teardown: exited rc=0 in 1s
+```
+
+Nothing holds the loop open. `PortStreamNative::shutdown()` aborts its
+TSFNs (`stream.rs`, "Abort the tsfn references so the process can
+exit"), `NativePort::close()` calls `shutdown_signals()` which joins the
+watcher thread and drops its TSFN, and both types have `Drop` impls that
+do this even when a test forgets. `robustness.test.ts` had already
+dropped the hack, with the note "caused stale symlinks".
+
+### The subtlest one
+
+`serialport-pkg.node.test.mjs` used
+`setTimeout(() => process.exit(0), 2000).unref?.()`. An unref'd timer
+never keeps the loop alive, so it could only ever **fire** when
+something else had the process stuck — and then exit 0, hiding exactly
+the hang it was written to guard against.
+
+### Verification
+
+Per file (exits on its own, writes XML, correct status):
+
+| file | rc | time | tests |
+|---|---|---|---|
+| compat | 0 | 7s | 5 |
+| enumeration | 0 | 10s | 5 |
+| port-selection | 0 | 2s | 3 |
+| e2e | 0 | 11s | 8 |
+| serialport-pkg.bun | 1 | 40s | 4 (2 known fail) |
+| port-scaling | 0 | 29s | 6 |
+| throughput | 1 | 97s | 5 (5 real fail) |
+
+Full suite: all 11 files produce XML, **57 Allure cases converted where
+it had been 0**, `error-injection.test.xml` present for the first time,
+and `suite-hygiene` runs its real assertion instead of silently
+skipping.
+
+### Unexplained, worth watching
+
+`port-scaling` once exited **127 with no XML** at 23s during per-file
+verification. Did not reproduce — two isolated re-runs and the full
+suite all gave rc=0, 6/6, XML written. Cause unknown. The runner's
+missing-XML check will now catch a recurrence instead of passing it.
+
+### Do not
+
+- Do not reintroduce a forced exit in a test file. If a file hangs,
+  find what is holding the loop open. A forced exit cannot know whether
+  the run passed — `process.exitCode` is still `undefined` inside
+  `afterAll` (verified on bun 1.3.0), so it will always claim success.
