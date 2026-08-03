@@ -153,6 +153,17 @@ GcomComPortCreate(
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, GCOM_FILE_CTX);
     WdfDeviceInitSetFileObjectConfig(deviceInit, &fileConfig, &fileAttributes);
 
+    /*
+     * Give every request a GCOM_WRITE_CTX so a write that the ring
+     * cannot take in one go can be pended and resumed from the right
+     * offset instead of completing short. Set on the device, before
+     * WdfDeviceCreate, so it applies to all requests the framework
+     * delivers to this device's queues.
+     */
+    WDF_OBJECT_ATTRIBUTES reqAttributes;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&reqAttributes, GCOM_WRITE_CTX);
+    WdfDeviceInitSetRequestAttributes(deviceInit, &reqAttributes);
+
     /* ── Create the device ──────────────────────────────────── */
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, GCOM_PORT_DEVICE_CTX);
@@ -600,30 +611,59 @@ GcomComEvtWrite(
         return;
     }
 
+    /*
+     * Never complete a COM-side write short.
+     *
+     * A Win32 app calling WriteFile on a COM port expects the whole
+     * buffer to be written — that is what serial.sys guarantees. We used
+     * to complete with whatever the ring happened to accept, so a caller
+     * writing 32 KB into a 64 KB ring that was already half full got
+     * back "wrote 32767/32768" and, if it did not loop, silently lost
+     * the tail.
+     *
+     * So: copy what fits, record the progress on the request, and pend
+     * the remainder on ComWriteQueue. GcomDrainWritesToRing resumes it
+     * when the companion reads and frees space, and only then is the
+     * request completed — with the full count.
+     */
+    PGCOM_WRITE_CTX wctx = GcomGetWriteContext(Request);
+
+    /*
+     * This path always starts at offset 0. EvtIoWrite only ever sees NEW
+     * requests — a partially-written one is pended on ComWriteQueue and
+     * resumed by GcomDrainWritesToRing, which never re-enters here. So
+     * BytesWritten is *assigned*, never read, on this path: WDF recycles
+     * request objects and does not guarantee a zeroed context on reuse,
+     * so trusting a stale value would skip the first N bytes.
+     */
     WdfSpinLockAcquire(pp->DataLock);
 
+    ULONG total = (ULONG)min(inputLen, Length);
     ULONG bytesWritten = GcomRingWrite(&pp->ComToCompanion,
-                                        (const PUCHAR)inputBuf,
-                                        (ULONG)min(inputLen, Length));
+                                       (const PUCHAR)inputBuf,
+                                       total);
+    wctx->BytesWritten = bytesWritten;
 
     if (bytesWritten > 0) {
         /* Wake up pending companion reads. */
         if (pp->CompReadQueue) {
             GcomDrainRingToReads(&pp->ComToCompanion, pp->CompReadQueue);
         }
-
-        BOOLEAN ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
         pp->PerfStats.TransmittedCount += bytesWritten;
+    }
+
+    if (bytesWritten >= total) {
+        BOOLEAN ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
         WdfSpinLockRelease(pp->DataLock);
 
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, bytesWritten);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, total);
 
         /* Notify WaitCommEvent (EV_TXEMPTY when ring drains). */
         if (ringEmpty) {
             GcomCheckWaitMask(pp, SERIAL_EV_TXEMPTY);
         }
     } else {
-        /* Ring buffer full — pend the write. */
+        /* Ring full (or only partly drained) — pend the remainder. */
         st = WdfRequestForwardToIoQueue(Request, pp->ComWriteQueue);
         WdfSpinLockRelease(pp->DataLock);
 

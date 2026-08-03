@@ -218,6 +218,38 @@ typedef struct _GCOM_FILE_CTX {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_FILE_CTX, GcomGetFileContext)
 
 
+/* ── Per-request context for writes ───────────────────────────── */
+
+/*
+ * Progress tracking for a write that the ring could not swallow whole.
+ *
+ * Such a request is pended on the side's write queue and resumed by
+ * GcomDrainWritesToRing when the peer reads and frees space.
+ * BytesWritten records how much of the caller's buffer already made it
+ * into the ring, so the resume starts at the right offset and the
+ * request finally completes with the FULL requested count.
+ *
+ * Why not just complete short? Because a Win32 application calling
+ * WriteFile on a COM port is entitled to assume every byte was written
+ * — that is what serial.sys does, and what PuTTY, the `serialport` npm
+ * package and essentially every other serial app rely on. We used to
+ * complete short here, which broke that contract.
+ *
+ * The companion side previously had a worse variant of the same bug: it
+ * completed with the *requested* count while only writing what fit, so
+ * the surplus bytes were silently discarded. See ATTEMPTS.md
+ * 2026-08-02.
+ *
+ * WDF zero-initializes request contexts, so BytesWritten starts at 0
+ * without an explicit initializer.
+ */
+typedef struct _GCOM_WRITE_CTX {
+    ULONG BytesWritten;
+} GCOM_WRITE_CTX, *PGCOM_WRITE_CTX;
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_WRITE_CTX, GcomGetWriteContext)
+
+
 /* ── Function prototypes: driver.c ────────────────────────────── */
 
 DRIVER_INITIALIZE DriverEntry;

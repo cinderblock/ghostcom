@@ -619,18 +619,35 @@ GcomDrainWritesToRing(
             continue;
         }
 
-        ULONG bytesWritten = GcomRingWrite(Ring, (const PUCHAR)writeBuf,
-                                           (ULONG)writeBufLen);
-        if (bytesWritten > 0) {
-            WdfRequestCompleteWithInformation(writeReq, STATUS_SUCCESS,
-                                              bytesWritten);
+        /*
+         * Resume where this request left off. A pended write has already
+         * put `BytesWritten` bytes into the ring; re-writing from offset
+         * 0 would duplicate them, and completing with just this round's
+         * count would report short. Neither is acceptable — see
+         * GCOM_WRITE_CTX in driver.h.
+         */
+        PGCOM_WRITE_CTX wctx = GcomGetWriteContext(writeReq);
+        ULONG total = (ULONG)writeBufLen;
+        ULONG already = wctx->BytesWritten;
+        ULONG bytesWritten = 0;
 
-            /* Try to satisfy pending reads on the peer side. */
-            if (PeerReadQueue) {
-                GcomDrainRingToReads(Ring, PeerReadQueue);
-            }
+        if (already < total) {
+            bytesWritten = GcomRingWrite(Ring,
+                                         (const PUCHAR)writeBuf + already,
+                                         total - already);
+            already += bytesWritten;
+            wctx->BytesWritten = already;
+        }
+
+        /* Try to satisfy pending reads on the peer side. */
+        if (bytesWritten > 0 && PeerReadQueue) {
+            GcomDrainRingToReads(Ring, PeerReadQueue);
+        }
+
+        if (already >= total) {
+            WdfRequestCompleteWithInformation(writeReq, STATUS_SUCCESS, total);
         } else {
-            /* Ring still full — re-queue. */
+            /* Ring still full — re-queue and stop; more space may free later. */
             NTSTATUS fwdSt = WdfRequestForwardToIoQueue(writeReq, WriteQueue);
             if (!NT_SUCCESS(fwdSt)) {
                 TraceEvents(0, 0, "DrainWritesToRing: forward failed 0x%08X", fwdSt);

@@ -170,6 +170,16 @@ GcomCompanionCreate(
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, GCOM_FILE_CTX);
     WdfDeviceInitSetFileObjectConfig(deviceInit, &fileConfig, &fileAttributes);
 
+    /*
+     * Same GCOM_WRITE_CTX as the COM side — the companion's pended
+     * writes are resumed by the same GcomDrainWritesToRing, which needs
+     * the per-request progress to avoid re-sending bytes the ring
+     * already took.
+     */
+    WDF_OBJECT_ATTRIBUTES reqAttributes;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&reqAttributes, GCOM_WRITE_CTX);
+    WdfDeviceInitSetRequestAttributes(deviceInit, &reqAttributes);
+
     /* ── Create the device ──────────────────────────────────── */
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, GCOM_PORT_DEVICE_CTX);
@@ -396,12 +406,23 @@ GcomCompEvtWrite(
      * latched so the COM-side app sees the overflow on its next
      * ClearCommError / IOCTL_SERIAL_GET_COMMSTATUS.
      *
-     * We also complete the request with the *full* requested
-     * length (not the truncated count) so the companion-side
-     * writer doesn't see backpressure — matching the lossy
-     * hardware-style behavior we're trying to emulate.
+     * When the policy drops, we still complete with the *full*
+     * requested length so the companion-side writer doesn't see
+     * backpressure — matching the lossy hardware-style behavior we're
+     * emulating. That is ONLY correct when `dropped` is set; without a
+     * drop policy a partial write is pended, never reported as whole.
      */
     ULONG requested = (ULONG)min(inputLen, Length);
+
+    /*
+     * As on the COM side: EvtIoWrite only sees NEW requests, so this
+     * path always starts at offset 0 and BytesWritten is assigned, never
+     * read, here. Resumes go through GcomDrainWritesToRing. WDF recycles
+     * request objects without guaranteeing a zeroed context, so reading
+     * a stale value would skip the head of the caller's buffer.
+     */
+    PGCOM_WRITE_CTX wctx = GcomGetWriteContext(Request);
+
     ULONG toWrite = requested;
     BOOLEAN dropped = FALSE;
 
@@ -423,41 +444,63 @@ GcomCompEvtWrite(
                                       (const PUCHAR)inputBuf,
                                       toWrite);
     }
+    wctx->BytesWritten = bytesWritten;
 
-    if (bytesWritten > 0 || dropped) {
-        /* Wake up pending COM-side reads. */
-        if (bytesWritten > 0) {
-            KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-                "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
-                bytesWritten));
-            if (pp->ComReadQueue) {
-                GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
-            }
+    /*
+     * Whatever landed must become visible to the COM side immediately —
+     * whether or not this request is finished. Doing this before the
+     * pend below is what keeps a partially-written request from
+     * deadlocking: the reader drains the ring, which frees space, which
+     * resumes us via GcomDrainWritesToRing.
+     */
+    if (bytesWritten > 0) {
+        KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
+            "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
+            bytesWritten));
+        if (pp->ComReadQueue) {
+            GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
         }
-        WdfSpinLockRelease(pp->DataLock);
+    }
 
-        /*
-         * Report the *requested* length on success (even if some
-         * bytes were dropped by the policy) — the writer thinks
-         * its data got through; the reader sees the overflow flag.
-         */
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
-
-        /* Notify WaitCommEvent on the COM side. */
-        ULONG events = 0;
-        if (bytesWritten > 0) events |= SERIAL_EV_RXCHAR;
-        if (dropped)          events |= SERIAL_EV_ERR;
-        if (events) {
-            GcomCheckWaitMask(pp, events);
-        }
-    } else {
-        /* Ring buffer full *and* no drop policy — pend the write. */
+    /*
+     * Finished when the whole buffer is in, or when the drop policy
+     * deliberately discarded the surplus.
+     *
+     * This used to complete with `requested` whenever ANY bytes made it
+     * into the ring, so a partially-accepted write reported full success
+     * and the surplus was thrown away. Under sustained load that silently
+     * lost a handful of bytes per megabyte — nondeterministically, since
+     * it only bit when the ring happened to be nearly full. That is what
+     * made throughput.test.ts stall a few bytes short of its target.
+     */
+    if (!dropped && bytesWritten < requested) {
         st = WdfRequestForwardToIoQueue(Request, pp->CompWriteQueue);
         WdfSpinLockRelease(pp->DataLock);
 
         if (!NT_SUCCESS(st)) {
             WdfRequestComplete(Request, st);
+        } else if (bytesWritten > 0) {
+            GcomCheckWaitMask(pp, SERIAL_EV_RXCHAR);
         }
+        return;
+    }
+
+    WdfSpinLockRelease(pp->DataLock);
+
+    /*
+     * Report the full requested length: either every byte is in the
+     * ring, or the drop policy discarded the surplus on purpose and the
+     * reader will see SERIAL_ERROR_QUEUEOVERRUN on its next
+     * ClearCommError.
+     */
+    WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
+
+    /* Notify WaitCommEvent on the COM side. */
+    ULONG events = 0;
+    if (bytesWritten > 0) events |= SERIAL_EV_RXCHAR;
+    if (dropped)          events |= SERIAL_EV_ERR;
+    if (events) {
+        GcomCheckWaitMask(pp, events);
     }
 }
 

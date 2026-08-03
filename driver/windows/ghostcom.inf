@@ -16,7 +16,7 @@ Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %ManufacturerName%
 CatalogFile = ghostcom.cat
-DriverVer   = 07/30/2026,0.49.2.0
+DriverVer   = 08/02/2026,0.49.3.2
 PnpLockdown = 1
 
 [DestinationDirs]
