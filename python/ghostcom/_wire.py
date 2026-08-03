@@ -173,12 +173,28 @@ GCOM_CHANGED_COM_OPEN = 0x0100
 GCOM_CHANGED_COM_CLOSE = 0x0200
 
 # ── SERIAL_ERROR_* / SERIAL_EV_* (from ntddser.h) ─────────────
+#
+# Kernel values, verified against
+# Windows Kits/10/Include/10.0.26100.0/shared/ntddser.h lines 385-389.
+#
+# These are NOT the Win32 CE_* values that ClearCommError() reports;
+# the serial class translates, and the orderings differ:
+#
+#   SERIAL_ERROR_BREAK        0x01  ->  CE_BREAK      0x10
+#   SERIAL_ERROR_FRAMING      0x02  ->  CE_FRAME      0x08
+#   SERIAL_ERROR_OVERRUN      0x04  ->  CE_OVERRUN    0x02
+#   SERIAL_ERROR_QUEUEOVERRUN 0x08  ->  CE_RXOVER     0x01
+#   SERIAL_ERROR_PARITY       0x10  ->  CE_RXPARITY   0x04
+#
+# This block used to hold the CE_* numbers, so inject_errors(framing=True)
+# actually injected a queue overrun. Do not "simplify" these to match the
+# CE_* names quoted in the Win32-facing docstrings.
 
-SERIAL_ERROR_QUEUEOVERRUN = 0x0001
-SERIAL_ERROR_OVERRUN = 0x0002
-SERIAL_ERROR_PARITY = 0x0004
-SERIAL_ERROR_FRAMING = 0x0008
-SERIAL_ERROR_BREAK = 0x0010
+SERIAL_ERROR_BREAK = 0x0001
+SERIAL_ERROR_FRAMING = 0x0002
+SERIAL_ERROR_OVERRUN = 0x0004
+SERIAL_ERROR_QUEUEOVERRUN = 0x0008
+SERIAL_ERROR_PARITY = 0x0010
 
 SERIAL_EV_RXCHAR = 0x0001
 SERIAL_EV_RXFLAG = 0x0002

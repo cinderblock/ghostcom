@@ -149,13 +149,27 @@ const (
 	ChangedComClose  uint32 = 0x0200
 )
 
-// SERIAL_ERROR_* / SERIAL_EV_* bits, from ntddser.h.
+// SERIAL_ERROR_* / SERIAL_EV_* bits, from ntddser.h. Verified against
+// Windows Kits/10/Include/10.0.26100.0/shared/ntddser.h lines 385-389.
+//
+// These are NOT the Win32 CE_* values that ClearCommError reports; the
+// serial class translates, and the orderings differ:
+//
+//	SerialErrorBreak        0x01  ->  CE_BREAK      0x10
+//	SerialErrorFraming      0x02  ->  CE_FRAME      0x08
+//	SerialErrorOverrun      0x04  ->  CE_OVERRUN    0x02
+//	SerialErrorQueueOverrun 0x08  ->  CE_RXOVER     0x01
+//	SerialErrorParity       0x10  ->  CE_RXPARITY   0x04
+//
+// This block used to hold the CE_* numbers, so InjectErrors with
+// Framing set actually injected a queue overrun. Do not "simplify"
+// these to match the CE_* names quoted in the Win32-facing docs.
 const (
-	SerialErrorQueueOverrun uint32 = 0x0001
-	SerialErrorOverrun      uint32 = 0x0002
-	SerialErrorParity       uint32 = 0x0004
-	SerialErrorFraming      uint32 = 0x0008
-	SerialErrorBreak        uint32 = 0x0010
+	SerialErrorBreak        uint32 = 0x0001
+	SerialErrorFraming      uint32 = 0x0002
+	SerialErrorOverrun      uint32 = 0x0004
+	SerialErrorQueueOverrun uint32 = 0x0008
+	SerialErrorParity       uint32 = 0x0010
 )
 
 // SERIAL_EV_* bits, from ntddser.h. Passed as FireEventMask to fire the

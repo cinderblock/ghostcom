@@ -177,13 +177,27 @@ pub struct GcomSetDropPolicy {
 //
 // Mirrored here so Linux/macOS backends can surface the same error
 // taxonomy without depending on a Windows header. Values match the
-// Windows kernel's SERIAL_ERROR_* constants exactly.
+// Windows kernel's SERIAL_ERROR_* constants exactly (verified against
+// Windows Kits/10/Include/10.0.26100.0/shared/ntddser.h lines 385-389).
+//
+// These are NOT the Win32 CE_* values that ClearCommError() reports;
+// the serial class translates, and the orderings differ:
+//
+//   SERIAL_ERROR_BREAK        0x01  ->  CE_BREAK      0x10
+//   SERIAL_ERROR_FRAMING      0x02  ->  CE_FRAME      0x08
+//   SERIAL_ERROR_OVERRUN      0x04  ->  CE_OVERRUN    0x02
+//   SERIAL_ERROR_QUEUEOVERRUN 0x08  ->  CE_RXOVER     0x01
+//   SERIAL_ERROR_PARITY       0x10  ->  CE_RXPARITY   0x04
+//
+// This block used to hold the CE_* numbers, so inject_errors(framing)
+// actually injected a queue overrun. Do not "simplify" these to match
+// the CE_* docs on the Win32 side.
 
-pub const SERIAL_ERROR_BREAK: u32 = 0x0010;
-pub const SERIAL_ERROR_FRAMING: u32 = 0x0008;
-pub const SERIAL_ERROR_OVERRUN: u32 = 0x0002;
-pub const SERIAL_ERROR_QUEUEOVERRUN: u32 = 0x0001;
-pub const SERIAL_ERROR_PARITY: u32 = 0x0004;
+pub const SERIAL_ERROR_BREAK: u32 = 0x0001;
+pub const SERIAL_ERROR_FRAMING: u32 = 0x0002;
+pub const SERIAL_ERROR_OVERRUN: u32 = 0x0004;
+pub const SERIAL_ERROR_QUEUEOVERRUN: u32 = 0x0008;
+pub const SERIAL_ERROR_PARITY: u32 = 0x0010;
 
 // ── SERIAL_EV_* bit definitions (from ntddser.h) ─────────────────
 

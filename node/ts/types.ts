@@ -177,24 +177,39 @@ export type SignalChangedBit =
   (typeof SignalChanged)[keyof typeof SignalChanged];
 
 /**
- * Raw `SERIAL_ERROR_*` bits from `ntddser.h`, surfaced to Win32 apps
- * via `COMSTAT.Errors` / `ClearCommError`.
+ * Raw `SERIAL_ERROR_*` bits from `ntddser.h` — the **kernel** namespace,
+ * which is what crosses the IOCTL boundary.
+ *
+ * These are deliberately NOT the Win32 `CE_*` values an application
+ * reads back from `ClearCommError`. The serial class translates between
+ * the two, and only `OVERRUN`/`CE_OVERRUN` happens to share a number:
+ *
+ * | this enum      | value | Win32 sees    | value |
+ * |----------------|-------|---------------|-------|
+ * | `BREAK`        | 0x01  | `CE_BREAK`    | 0x10  |
+ * | `FRAMING`      | 0x02  | `CE_FRAME`    | 0x08  |
+ * | `OVERRUN`      | 0x04  | `CE_OVERRUN`  | 0x02  |
+ * | `QUEUEOVERRUN` | 0x08  | `CE_RXOVER`   | 0x01  |
+ * | `PARITY`       | 0x10  | `CE_RXPARITY` | 0x04  |
+ *
+ * This enum previously held the `CE_*` numbers, so injecting a framing
+ * error actually produced a queue overrun.
  *
  * Use with {@link VirtualPort.injectRawErrors} for tests that need
  * exact bit-level control.  For normal use prefer the named flags
  * on {@link InjectableErrors} which this module translates for you.
  */
 export const SerialError = {
-  /** `CE_RXOVER` — driver's software queue overflowed. */
-  QUEUEOVERRUN: 0x0001,
-  /** `CE_OVERRUN` — UART hardware FIFO overrun. */
-  OVERRUN: 0x0002,
-  /** `CE_RXPARITY` — parity mismatch on a received byte. */
-  PARITY: 0x0004,
-  /** `CE_FRAME` — stop bit not detected as expected. */
-  FRAMING: 0x0008,
-  /** `CE_BREAK` — line break detected. */
-  BREAK: 0x0010,
+  /** Line break detected. Surfaces to Win32 as `CE_BREAK` (0x10). */
+  BREAK: 0x0001,
+  /** Stop bit not detected as expected. Win32 `CE_FRAME` (0x08). */
+  FRAMING: 0x0002,
+  /** UART hardware FIFO overrun. Win32 `CE_OVERRUN` (0x02). */
+  OVERRUN: 0x0004,
+  /** Driver's software queue overflowed. Win32 `CE_RXOVER` (0x01). */
+  QUEUEOVERRUN: 0x0008,
+  /** Parity mismatch on a received byte. Win32 `CE_RXPARITY` (0x04). */
+  PARITY: 0x0010,
 } as const;
 
 /**

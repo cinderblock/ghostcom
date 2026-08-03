@@ -182,11 +182,28 @@ typedef struct _GCOM_SET_SIGNALS {
  * Payload for IOCTL_GCOM_INJECT_RX_ERRORS.
  *
  * ErrorMask is OR-ed of SERIAL_ERROR_* bits from ntddser.h:
- *   SERIAL_ERROR_BREAK        (0x10) line break detected
- *   SERIAL_ERROR_FRAMING      (0x08) framing error
- *   SERIAL_ERROR_OVERRUN      (0x02) UART FIFO overrun (byte lost)
- *   SERIAL_ERROR_QUEUEOVERRUN (0x01) driver-queue overflow (bytes lost)
- *   SERIAL_ERROR_PARITY       (0x04) parity mismatch
+ *   SERIAL_ERROR_BREAK        (0x01) line break detected
+ *   SERIAL_ERROR_FRAMING      (0x02) framing error
+ *   SERIAL_ERROR_OVERRUN      (0x04) UART FIFO overrun (byte lost)
+ *   SERIAL_ERROR_QUEUEOVERRUN (0x08) driver-queue overflow (bytes lost)
+ *   SERIAL_ERROR_PARITY       (0x10) parity mismatch
+ *
+ * These are the KERNEL values and they are NOT the Win32 CE_* values a
+ * COM-side app sees from ClearCommError(). The serial class translates
+ * between the two namespaces, and the orderings differ:
+ *
+ *   SERIAL_ERROR_BREAK        0x01  ->  CE_BREAK      0x10
+ *   SERIAL_ERROR_FRAMING      0x02  ->  CE_FRAME      0x08
+ *   SERIAL_ERROR_OVERRUN      0x04  ->  CE_OVERRUN    0x02
+ *   SERIAL_ERROR_QUEUEOVERRUN 0x08  ->  CE_RXOVER     0x01
+ *   SERIAL_ERROR_PARITY       0x10  ->  CE_RXPARITY   0x04
+ *
+ * Only OVERRUN/CE_OVERRUN share a value, which is what makes getting
+ * this wrong so easy to miss. This comment block previously listed the
+ * CE_* numbers under the SERIAL_ERROR_* names; every binding copied
+ * them, so asking for a framing error actually injected a queue
+ * overrun. Verified against
+ * Windows Kits/10/Include/10.0.26100.0/shared/ntddser.h lines 385-389.
  *
  * FireEventMask is OR-ed of SERIAL_EV_* bits that should also be
  * delivered via WaitCommEvent (typically SERIAL_EV_ERR and/or
