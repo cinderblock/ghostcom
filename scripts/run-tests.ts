@@ -74,6 +74,55 @@ const RESULTS_DIR = path.join(ROOT, "allure-results");
 const REPORT_DIR  = path.join(ROOT, "allure-report");
 const ALLURE_PORT = 4040;
 
+/**
+ * Dev-only settle delay, in milliseconds, applied around each test
+ * file. **Zero by default, and it must stay that way.**
+ *
+ * This is a debugging instrument, not a fix. PnP device teardown is
+ * asynchronous: `destroyPort` returns as soon as the driver has torn
+ * down its own state, but Windows is still retiring the child PDO and
+ * the \DosDevices\COM<N> symlink for some unbounded time afterwards.
+ * Sleeping "long enough" papers over that; it does not make the race
+ * go away, and a suite whose passing depends on a sleep is a suite
+ * that will fail on a slower or busier machine.
+ *
+ * What it IS good for:
+ *  - Separating one file's driver churn from the next so a failure can
+ *    be attributed to a file rather than to its predecessor's debris.
+ *  - Making the device arrival/removal broadcasts sparse enough that
+ *    Device Manager and third-party COM-port notifiers stay usable
+ *    while the suite runs.
+ *
+ * If a test only passes with this set, that is a bug to file, not a
+ * default to raise. Set via `GCOM_TEST_SETTLE_MS=2000 bun run test`.
+ */
+const SETTLE_MS = Number(process.env.GCOM_TEST_SETTLE_MS ?? 0) || 0;
+
+/**
+ * Per-file wall-clock budget. The debug delay knobs make the suite
+ * dramatically slower — port-scaling alone performs ~300 create/destroy
+ * operations, so even a small GCOM_TEST_CREATE_DELAY_MS (read by
+ * node/tests/port-scaling.test.ts, not here) adds minutes. Without
+ * scaling the budget, enabling the knobs would time the file out and
+ * manufacture a failure, which is precisely the signal we set them to
+ * clarify.
+ */
+const CREATE_DELAY_MS = Number(process.env.GCOM_TEST_CREATE_DELAY_MS ?? 0) || 0;
+const FILE_TIMEOUT_MS =
+  180_000 + CREATE_DELAY_MS * 400 + SETTLE_MS * 4;
+
+/* Bun's own per-TEST timeout needs the same treatment: the largest
+ * single test creates and destroys 64 ports, so the delay lands inside
+ * one test's budget, not just the file's. */
+const TEST_TIMEOUT_MS = 30_000 + CREATE_DELAY_MS * 200;
+
+if (CREATE_DELAY_MS > 0 || SETTLE_MS > 0) {
+  console.log(
+    `debug pacing active: settle=${SETTLE_MS}ms create-delay=${CREATE_DELAY_MS}ms ` +
+    `(per-test timeout ${TEST_TIMEOUT_MS}ms, per-file ${FILE_TIMEOUT_MS}ms)`,
+  );
+}
+
 /* Where we record per-file leak diffs; read by
  * node/tests/suite-hygiene.test.ts. */
 const HYGIENE_FILE = path.join(RESULTS_DIR, ".hygiene-leaks.json");
@@ -123,10 +172,96 @@ function keyOf(p: PortSnap): string {
   return `${p.portNumber}/${p.companionIndex}`;
 }
 
+// ── Verdict: never trust the child's exit code alone ────────────
+//
+// Seven test files end with this idiom:
+//
+//   afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+//
+// It exists for a real reason — the native addon's thread-safe
+// functions keep the event loop alive, so the process would otherwise
+// hang after the last test. But it hard-codes exit status **0**, and it
+// races bun's own shutdown: whichever finishes first decides the exit
+// code. When a file fails, bun spends longer printing diagnostics and
+// flushing the JUnit reporter, so the 2-second timer is more likely to
+// win — precisely when we least want it to.
+//
+// That is not hypothetical. error-injection.test.ts failed 9 of 9
+// tests, printed no summary, wrote no JUnit XML at all, and reported
+// success to this runner. Those failures were invisible.
+//
+// The idiom cannot be fixed in place: `process.exitCode` is still
+// `undefined` inside `afterAll` (verified against bun 1.3.0), so a test
+// file has no way to learn its own verdict before forcing the exit.
+//
+// So the runner stops trusting the exit code and reads the JUnit XML
+// the reporter actually wrote. A *missing* XML is itself a failure: it
+// means the child died before flushing, and nothing it reported can be
+// believed.
+//
+// Counting: we count <testcase>/<failure>/<error> ELEMENTS rather than
+// reading the tests="" / failures="" attributes, because bun nests
+// <testsuite> inside <testsuite> and repeats those attributes at each
+// level (a naive attribute scrape triple-counts), while node's junit
+// reporter leaves the root <testsuites> bare and puts them on the
+// children. Element counts are unambiguous under both.
+
+interface Verdict {
+  failed: boolean;
+  reason: string;
+}
+
+function judge(file: string, outFile: string, exitCode: number | null): Verdict {
+  if (!existsSync(outFile)) {
+    return {
+      failed: true,
+      reason:
+        `no JUnit XML written (${path.basename(outFile)}) — the child exited ` +
+        `before the reporter flushed, so its exit code (${exitCode}) cannot ` +
+        `be trusted`,
+    };
+  }
+
+  let xml: string;
+  try {
+    xml = readFileSync(outFile, "utf8");
+  } catch (e) {
+    return { failed: true, reason: `JUnit XML unreadable: ${(e as Error).message}` };
+  }
+
+  const count = (needle: string) => xml.split(needle).length - 1;
+  const cases = count("<testcase");
+  const failed = count("<failure") + count("<error");
+
+  if (cases === 0) {
+    return { failed: true, reason: "JUnit XML contains no test cases" };
+  }
+  if (failed > 0) {
+    return { failed: true, reason: `${failed} of ${cases} test(s) failed` };
+  }
+  if (exitCode !== 0) {
+    /* XML is clean but the process still died — a crash in teardown, a
+     * timeout kill, or an unhandled rejection after the last test. Real,
+     * and worth surfacing rather than swallowing. */
+    return {
+      failed: true,
+      reason: `all ${cases} test(s) passed but the process exited ${exitCode}`,
+    };
+  }
+  return { failed: false, reason: `${cases} passed` };
+}
+
 // ── Helpers ─────────────────────────────────────────────────────
 
 function sleepMs(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Pause between test files when GCOM_TEST_SETTLE_MS is set. No-op at 0. */
+function settle(why: string) {
+  if (SETTLE_MS <= 0) return;
+  console.log(`   (settling ${SETTLE_MS}ms — ${why})`);
+  sleepMs(SETTLE_MS);
 }
 
 function killOrphanBun() {
@@ -187,6 +322,7 @@ function runCleanup() {
     if (r.status !== 0) console.warn(`cleanup exit=${r.status}`);
     sleepMs(2000);
   }
+  settle("let PnP finish retiring the PDOs cleanup just released");
 }
 
 function generateReport() {
@@ -242,7 +378,7 @@ function runNodeTest(file: string, outFile: string): number {
     {
       stdio: "inherit",
       shell: true,
-      timeout: 180_000,
+      timeout: FILE_TIMEOUT_MS,
     },
   );
   return r.status ?? 1;
@@ -294,6 +430,12 @@ writeBreadcrumb(runState);
 // in the *per-file* pre-cleanup snapshot, so they never count as
 // leaks from any single file.
 writeFileSync(HYGIENE_FILE, "[]");
+/* Hand the path to node/tests/suite-hygiene.test.ts rather than letting
+ * it re-derive one. Its own derivation silently pointed at the wrong
+ * directory after the restructure, which turned the whole check into a
+ * no-op; the env var also tells it that a missing file is a real
+ * failure and not a standalone-run skip. */
+process.env.GCOM_HYGIENE_FILE = HYGIENE_FILE;
 
 // ── Foreign-port baseline ───────────────────────────────────────
 // Snapshot every port that exists right now, BEFORE any cleanup
@@ -323,6 +465,10 @@ if (baseline.length > 0) {
 // Run each test file.
 let totalFailed = 0;
 const leakReport: LeakEntry[] = [];
+/* Named, not just counted. The previous summary reported only
+ * "test files with failures: N", which meant a failing run could not be
+ * acted on without re-running the whole suite and watching the scroll. */
+const failedFiles: Array<{ file: string; reason: string }> = [];
 
 for (const file of TESTS) {
   console.log(`\n── ${file} ──`);
@@ -349,19 +495,23 @@ for (const file of TESTS) {
     [
       "test",
       file,
-      "--timeout", "30000",
+      "--timeout", String(TEST_TIMEOUT_MS),
       "--reporter=junit",
       `--reporter-outfile="${outFile}"`,
     ],
     {
       stdio: "inherit",
       shell: true,
-      timeout: 180_000,
+      timeout: FILE_TIMEOUT_MS,
     },
   );
-  if (r.status !== 0) {
+  const verdict = judge(file, outFile, r.status);
+  if (verdict.failed) {
     totalFailed++;
-    console.log(`(${file} exited with ${r.status})`);
+    failedFiles.push({ file, reason: verdict.reason });
+    console.log(`✗ ${file}: ${verdict.reason}`);
+  }
+  if (r.status !== 0) {
     /* Timeout or crash — child bun may have been orphaned and is
      * still holding driver handles. Clean it up so the next file
      * can start fresh. */
@@ -373,6 +523,7 @@ for (const file of TESTS) {
    * ports itself and only reads the accumulated report, so its own
    * pre/post snapshot must match exactly — that's why we record the
    * leak *before* doing any further cleanup or file runs. */
+  settle("let this file's ports finish tearing down before the leak diff");
   const postPorts = listPortsSafe();
   const leaks = postPorts.filter(p => !preKeys.has(keyOf(p)));
   if (leaks.length > 0) {
@@ -438,10 +589,16 @@ if (!nodeExe) {
     );
     const status = runNodeTest(file, outFile);
     nodeFilesRun++;
-    if (status !== 0) {
+    const verdict = judge(file, outFile, status);
+    if (verdict.failed) {
       totalFailed++;
-      console.log(`(${file} exited with ${status})`);
+      failedFiles.push({ file, reason: verdict.reason });
+      console.log(`✗ ${file}: ${verdict.reason}`);
     }
+    /* Settle BEFORE snapshotting: a port whose destroyPort has returned
+     but whose PDO is still being retired would otherwise be counted as
+     a leak from this file. */
+    settle("let this file's ports finish tearing down before the leak diff");
     const postPorts = listPortsSafe();
     const leaks = postPorts.filter(p => !preKeys.has(keyOf(p)));
     if (leaks.length > 0) {
@@ -495,9 +652,11 @@ console.log(`\n── ${HYGIENE_TEST} ──`);
       timeout: 30_000,
     },
   );
-  if (r.status !== 0) {
+  const verdict = judge(HYGIENE_TEST, outFile, r.status);
+  if (verdict.failed) {
     totalFailed++;
-    console.log(`(${HYGIENE_TEST} exited with ${r.status})`);
+    failedFiles.push({ file: HYGIENE_TEST, reason: verdict.reason });
+    console.log(`✗ ${HYGIENE_TEST}: ${verdict.reason}`);
   }
   runState.completedFiles.push({
     file: HYGIENE_TEST,
@@ -521,6 +680,9 @@ console.log(`\n── summary ──`);
 console.log(`bun test files run:  ${TESTS.length} + hygiene`);
 console.log(`node test files run: ${nodeFilesRun}${nodeSkipped ? " (skipped — no node)" : ""}`);
 console.log(`test files with failures: ${totalFailed}`);
+for (const { file, reason } of failedFiles) {
+  console.log(`  ✗ ${file} — ${reason}`);
+}
 if (leakReport.length > 0) {
   console.log(`files that leaked ports:  ${leakReport.length}`);
   for (const { file, leaks } of leakReport) {

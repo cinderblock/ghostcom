@@ -36,16 +36,43 @@ interface LeakEntry {
   leaks: PortSnap[];
 }
 
-const REPORT_FILE = path.resolve(
-  import.meta.dir,
-  "..",
-  "allure-results",
-  ".hygiene-leaks.json",
-);
+/*
+ * Prefer the path the runner tells us; fall back to computing it.
+ *
+ * The fallback needs TWO levels of "..": this file lives at
+ * node/tests/, so one level reaches node/, not the repo root. It used
+ * to be one, correctly, back when the tests lived at tests/ — the
+ * monorepo restructure moved them under node/ and this was missed.
+ *
+ * The failure was silent and total: the computed path pointed at a
+ * file that never exists, so every suite run took the "standalone
+ * invocation" branch below and reported green without checking
+ * anything. This hygiene test has not actually run since the
+ * restructure. Hence the env var — the runner knows the real path, so
+ * it should not be re-derived here at all.
+ */
+const REPORT_FILE =
+  process.env.GCOM_HYGIENE_FILE ??
+  path.resolve(import.meta.dir, "..", "..", "allure-results", ".hygiene-leaks.json");
+
+/* Set by scripts/run-tests.ts. When present, the runner has guaranteed
+ * the file exists, so a missing file is a genuine failure rather than a
+ * standalone-invocation skip. */
+const UNDER_RUNNER = process.env.GCOM_HYGIENE_FILE !== undefined;
 
 describe("suite hygiene", () => {
   it("no test file leaked a port pair", () => {
     if (!existsSync(REPORT_FILE)) {
+      if (UNDER_RUNNER) {
+        // The runner said where the file is and writes it before the
+        // first test file runs. Missing means the harness is broken —
+        // exactly the condition that let this check silently no-op for
+        // the whole post-restructure period. Never skip it again.
+        throw new Error(
+          `hygiene report missing at ${REPORT_FILE} even though the runner ` +
+            `set GCOM_HYGIENE_FILE — the leak-tracking harness is broken`,
+        );
+      }
       // Standalone invocation — runner hasn't populated the file.
       // Skip rather than fail, so `bun test path/to/this-file` stays
       // green during local iteration.

@@ -92,6 +92,31 @@ interface NativeAddon {
 
 function sleep(ms: number) { return new Promise<void>(r => setTimeout(r, ms)); }
 
+/**
+ * Dev-only pacing between individual createPort calls. **Zero by
+ * default, and must stay that way** — see GCOM_TEST_SETTLE_MS in
+ * scripts/run-tests.ts for why a delay is a debugging instrument
+ * rather than a fix.
+ *
+ * This file is the loudest thing in the suite: it creates 10, 25, 50
+ * and then 64 ports back-to-back, and every create and destroy is a
+ * genuine WM_DEVICECHANGE broadcast to every process on the machine.
+ * Run flat out that is several hundred arrival/removal events in a
+ * couple of minutes, which makes Device Manager and third-party
+ * COM-port notifiers unusable while the suite runs. Setting
+ * GCOM_TEST_CREATE_DELAY_MS spaces them out enough to keep working on
+ * the machine — at the cost of a much slower file.
+ *
+ * Synchronous on purpose: createN is a sync helper (createPort is a
+ * sync napi call), and making it async to accommodate a debug knob
+ * would ripple through every caller for no production benefit.
+ */
+const CREATE_DELAY_MS = Number(process.env.GCOM_TEST_CREATE_DELAY_MS ?? 0) || 0;
+
+function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /** Destroy every port the driver currently knows about. */
 async function purgeAllPorts(native: NativeAddon): Promise<void> {
   for (const p of native.listPorts()) {
@@ -117,6 +142,7 @@ function createN(
   const made: Array<{ portNumber: number; companionIndex: number }> = [];
   for (let i = 0; i < n; i++) {
     made.push(native.createPort(0));
+    if (CREATE_DELAY_MS > 0) sleepSync(CREATE_DELAY_MS);
   }
   return made;
 }
@@ -132,6 +158,7 @@ function destroyAll(
   let destroyed = 0;
   let errors = 0;
   for (const p of ports) {
+    if (CREATE_DELAY_MS > 0) sleepSync(CREATE_DELAY_MS);
     try { native.destroyPort(p.companionIndex); destroyed++; }
     catch { errors++; }
   }
