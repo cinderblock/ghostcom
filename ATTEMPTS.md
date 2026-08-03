@@ -1445,3 +1445,83 @@ bits / Parity / Stop bits / Flow control, which for a null-service PDO
 write registry defaults `serial.sys` would consume — and there is no
 `serial.sys` here. Six inert controls beside one that works. A custom
 property page showing only the COM number is probably the better shape.
+
+---
+
+## 2026-08-02 — error-injection 9/9 resolved: wrong SERIAL_ERROR_* constants
+
+Closes the follow-up filed on 2026-04-21 ("Investigate
+`error-injection.test.ts` 9/9 regression at HEAD"). **The driver was
+never at fault.** The controlled experiment that reproduced the failure
+against pre-fix driver v0.49.1.2 was correct and its conclusion — "not
+caused by the destroy-path fix" — was right; the cause was simply not in
+the driver at all.
+
+### Cause
+
+Two different bit namespaces were conflated. Injection crosses into the
+kernel and takes `ntddser.h`'s `SERIAL_ERROR_*` values. `ClearCommError`
+returns Win32's `COMSTAT.Errors`, which uses `winbase.h`'s `CE_*`
+values. The serial class translates, and the orderings differ:
+
+| ntddser.h | | winbase.h | |
+|---|---|---|---|
+| `SERIAL_ERROR_BREAK` | 0x01 | `CE_BREAK` | 0x10 |
+| `SERIAL_ERROR_FRAMING` | 0x02 | `CE_FRAME` | 0x08 |
+| `SERIAL_ERROR_OVERRUN` | 0x04 | `CE_OVERRUN` | 0x02 |
+| `SERIAL_ERROR_QUEUEOVERRUN` | 0x08 | `CE_RXOVER` | 0x01 |
+| `SERIAL_ERROR_PARITY` | 0x10 | `CE_RXPARITY` | 0x04 |
+
+Only `OVERRUN`/`CE_OVERRUN` share a value. Verified against
+`Windows Kits/10/Include/10.0.26100.0/shared/ntddser.h` lines 385-389
+and `um/winbase.h` lines 879-883 — not from memory.
+
+`driver/windows/src/ioctls.h` documented the `CE_*` numbers under the
+`SERIAL_ERROR_*` names. **All four bindings mirrored the wrong values**,
+so this was a shipping bug, not merely a test bug:
+`injectErrors({framing: true})` actually injected a queue overrun.
+
+### How it presented
+
+Every test read a plausible `0` rather than an obviously wrong value,
+because the wrong bit and the expected bit never overlapped. The
+diagnostic that cracked it was printing the raw mask instead of the
+masked comparison:
+
+```
+inject 0x08 (test's "FRAMING") -> read 0x01   = SERIAL_ERROR_QUEUEOVERRUN -> CE_RXOVER
+inject 0x04 (test's "PARITY")  -> read 0x02   = SERIAL_ERROR_OVERRUN      -> CE_OVERRUN
+inject 0x02 (test's "OVERRUN") -> read 0x08   = SERIAL_ERROR_FRAMING      -> CE_FRAME
+inject 0x01 (test's "QUEUEOVERRUN") -> 0x10   = SERIAL_ERROR_BREAK        -> CE_BREAK
+```
+
+Every line is the correct kernel→Win32 translation of what was
+*actually* sent. The driver was behaving perfectly.
+
+### Two further test bugs found in the same file
+
+- `rxQueuedBytes()` issued its own `ClearCommError` to read `cbInQue`.
+  That call is read-and-clear (`ss->Errors = pp->PendingErrors;
+  pp->PendingErrors = 0;`), so it consumed the latched bits before the
+  next line could assert on them. This alone caused the drop-policy
+  failure, and made two "no overrun" assertions vacuous — they could
+  not fail. Replaced by `commState()`, returning both from one call.
+
+- The `afterAll(() => setTimeout(() => process.exit(0), 2000))` hard
+  exit was racing the JUnit reporter. This file wrote **no XML at all**,
+  and exited 0, so nine failures were reported to the runner as a pass.
+  Removed — teardown now completes on its own (v0.49.1.x deferred
+  destroy), verified by the file exiting cleanly with correct status.
+
+### Result
+
+11/11 pass against the installed driver (byte-identical to
+`driver/windows/build/x64/Release/ghostcom.sys`, md5
+`d9c54041c350b704358f73eebb6c84c3`). No driver rebuild, no reboot.
+
+### Do not
+
+- Do not "fix" the `SERIAL_ERROR_*` constants to match the `CE_*` names
+  quoted in the Win32-facing docs. They are deliberately different.
+- Do not read `cbInQue` and the error mask in separate
+  `ClearCommError` calls.
