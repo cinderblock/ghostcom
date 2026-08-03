@@ -25,7 +25,7 @@
  *            automatically when Node.js is available on PATH.)
  */
 
-import { describe, it, before, after, beforeEach, afterEach } from "node:test";
+import { describe, it, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -85,12 +85,22 @@ describe("serialport (npm) — Node.js end-to-end", { concurrency: false }, () =
     SerialPort = require_("serialport").SerialPort;
   });
 
-  // Force-exit after suite completes — the native addon's TSFN threads
-  // keep Node's event loop alive even after destroy(). Give the JUnit
-  // reporter 2 s to flush, then exit.
-  after(() => {
-    setTimeout(() => process.exit(0), 2000).unref?.();
-  });
+  /* No forced process.exit(0) here — deliberately.
+   *
+   * This used to be:
+   *   after(() => { setTimeout(() => process.exit(0), 2000).unref?.(); });
+   *
+   * Note the .unref(): an unref'd timer never keeps the loop alive, so
+   * it could only ever FIRE when something else had the loop stuck —
+   * and then it exited 0, hiding precisely the hang it was meant to
+   * guard against. It also hard-codes success, so a failing run could
+   * report clean.
+   *
+   * It is no longer needed either way: the addon's TSFNs are aborted on
+   * shutdown and its Drop impls run even if a test forgets to tear
+   * down. Verified 2026-08-02. If this file hangs, find what holds the
+   * loop open — do not reintroduce the timer.
+   */
 
   // ── Per-test setup ───────────────────────────────────────────────────
 

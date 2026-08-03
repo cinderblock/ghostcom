@@ -12,7 +12,7 @@
  * in Device Manager".
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "bun:test";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -61,11 +61,23 @@ describe("GhostCOM — Windows PnP enumeration (expected failures until PDO rewr
     native = createRequire(import.meta.url)(addonPath) as NativeAddon;
   });
 
-  // Force exit 2s after all tests + afterEach complete, so bun flushes
-  // its JUnit reporter before the addon's TSFNs keep the loop alive
-  // indefinitely. Same pattern as e2e.test.ts — without it bun hangs
-  // after the suite completes and no XML is produced for the report.
-  afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+  /* No forced process.exit(0) here — deliberately.
+   *
+   * This file used to end with
+   *   afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+   * because the addon's thread-safe functions once kept bun's loop
+   * alive past the last test. They no longer do: PortStreamNative
+   * aborts its TSFNs in shutdown(), NativePort::close() stops the
+   * signal watcher, and both have Drop impls that run even if a test
+   * forgets to tear down. Measured 2026-08-02 — streams + signal
+   * watchers, with and without explicit teardown, exit in ~1s.
+   *
+   * The hack was harmful: exit(0) hard-codes SUCCESS and races bun's
+   * reporter, so a failing file could exit 0 having written no JUnit
+   * XML at all. See the judge() comment in scripts/run-tests.ts.
+   * If this file ever hangs, find what holds the loop open — do not
+   * reintroduce the timer.
+   */
 
   beforeEach(async () => {
     if (!addonAvailable) return;

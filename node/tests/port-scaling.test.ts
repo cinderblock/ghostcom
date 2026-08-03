@@ -42,7 +42,7 @@
  */
 
 import {
-  describe, it, expect, beforeAll, afterAll, beforeEach, afterEach,
+  describe, it, expect, beforeAll, beforeEach, afterEach,
 } from "bun:test";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -175,7 +175,23 @@ describe("GhostCOM — port scaling", () => {
     native = createRequire(import.meta.url)(addonPath) as NativeAddon;
   });
 
-  afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+  /* No forced process.exit(0) here — deliberately.
+   *
+   * This file used to end with
+   *   afterAll(() => { setTimeout(() => process.exit(0), 2000); });
+   * because the addon's thread-safe functions once kept bun's loop
+   * alive past the last test. They no longer do: PortStreamNative
+   * aborts its TSFNs in shutdown(), NativePort::close() stops the
+   * signal watcher, and both have Drop impls that run even if a test
+   * forgets to tear down. Measured 2026-08-02 — streams + signal
+   * watchers, with and without explicit teardown, exit in ~1s.
+   *
+   * The hack was harmful: exit(0) hard-codes SUCCESS and races bun's
+   * reporter, so a failing file could exit 0 having written no JUnit
+   * XML at all. See the judge() comment in scripts/run-tests.ts.
+   * If this file ever hangs, find what holds the loop open — do not
+   * reintroduce the timer.
+   */
 
   beforeEach(async () => {
     if (!addonAvailable) return;
