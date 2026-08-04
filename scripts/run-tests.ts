@@ -12,6 +12,7 @@
  * After all files finish, the Allure report is regenerated.
  */
 import { spawnSync } from "node:child_process";
+import { run } from "./lib/spawn.ts";
 import {
   existsSync,
   mkdirSync,
@@ -320,9 +321,8 @@ function killOrphanBun() {
 function runCleanup() {
   console.log("── cleanup ports ──");
   for (let round = 0; round < 3; round++) {
-    const r = spawnSync("bun", ["run", "node/tests/cleanup.js"], {
+    const r = run("bun", ["run", "node/tests/cleanup.js"], {
       stdio: "inherit",
-      shell: true,
     });
     if (r.status !== 0) console.warn(`cleanup exit=${r.status}`);
     sleepMs(2000);
@@ -332,9 +332,8 @@ function runCleanup() {
 
 function generateReport() {
   console.log("\n── generating allure report ──");
-  const r = spawnSync("bun", ["run", "scripts/generate-allure-report.ts"], {
+  const r = run("bun", ["run", "scripts/generate-allure-report.ts"], {
     stdio: "inherit",
-    shell: true,
     timeout: 60_000,
   });
   if (r.status !== 0) {
@@ -348,9 +347,8 @@ function generateReport() {
  * that fails to run is treated as absent.
  */
 function detectNode(): string | null {
-  const r = spawnSync("node", ["--version"], {
+  const r = run("node", ["--version"], {
     stdio: ["ignore", "pipe", "pipe"],
-    shell: true,
     timeout: 5_000,
   });
   if (r.status !== 0) return null;
@@ -364,25 +362,22 @@ function detectNode(): string | null {
  * (node 20.13+). Returns 0 on success, non-zero on any test failure.
  */
 function runNodeTest(file: string, outFile: string): number {
-  const r = spawnSync(
+  const r = run(
     "node",
     [
       "--test",
       "--test-reporter=junit",
-      // Quoted: these spawns use shell:true (bun/allure are .cmd shims
-      // on Windows), and cmd.exe re-parses the joined command line. An
-      // unquoted path containing a space - like this repo's own
-      // 'Personal Projects' - is split into two arguments. That wrote
-      // JUnit XML to a truncated path and made 'allure generate'
-      // create a stray directory next to the repo.
-      `--test-reporter-destination="${outFile}"`,
+      /* Unquoted on purpose. run() resolves node.exe and spawns with
+       * shell:false, so args reach the child as a vector and cmd.exe
+       * never re-parses them. Manually quoting here would embed literal
+       * quote characters in the filename. */
+      `--test-reporter-destination=${outFile}`,
       "--test-reporter=spec",
       "--test-reporter-destination=stdout",
       file,
     ],
     {
       stdio: "inherit",
-      shell: true,
       timeout: FILE_TIMEOUT_MS,
     },
   );
@@ -495,18 +490,19 @@ for (const file of TESTS) {
     RESULTS_DIR,
     path.basename(file).replace(/\.ts$/, ".xml"),
   );
-  const r = spawnSync(
+  const r = run(
     "bun",
     [
       "test",
       file,
       "--timeout", String(TEST_TIMEOUT_MS),
       "--reporter=junit",
-      `--reporter-outfile="${outFile}"`,
+      /* No manual quoting: run() passes args as a real vector with
+       * shell:false, so a space in the path is simply not special. */
+      `--reporter-outfile=${outFile}`,
     ],
     {
       stdio: "inherit",
-      shell: true,
       timeout: FILE_TIMEOUT_MS,
     },
   );
@@ -642,18 +638,17 @@ console.log(`\n── ${HYGIENE_TEST} ──`);
     RESULTS_DIR,
     path.basename(HYGIENE_TEST).replace(/\.ts$/, ".xml"),
   );
-  const r = spawnSync(
+  const r = run(
     "bun",
     [
       "test",
       HYGIENE_TEST,
       "--timeout", "10000",
       "--reporter=junit",
-      `--reporter-outfile="${outFile}"`,
+      `--reporter-outfile=${outFile}`,
     ],
     {
       stdio: "inherit",
-      shell: true,
       timeout: 30_000,
     },
   );

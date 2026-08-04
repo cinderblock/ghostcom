@@ -9,7 +9,7 @@
  *   2. allure generate allure-results -o allure-report --clean
  *   3. Copy allure-report/history/* → allure-history/*
  */
-import { spawnSync } from "node:child_process";
+import { run, assertInside } from "./lib/spawn.ts";
 import { existsSync, mkdirSync, cpSync, rmSync, readdirSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -89,14 +89,27 @@ if (histSource) {
 //    invoked via `bun run`, node_modules/.bin is on PATH. We pass env
 //    explicitly — Bun's spawnSync doesn't always forward mutations to
 //    `process.env` to child processes.
-const r = spawnSync(
+/*
+ * Guard the blast radius BEFORE handing these paths to a tool that
+ * deletes its output directory.
+ *
+ * `--clean` wipes -o before writing. Quoting protects the input; this
+ * protects the consequence. If REPORT_DIR is ever wrong for any reason
+ * — a quoting regression, a bad cwd, a typo — we stop here instead of
+ * destroying whatever lives at the wrong path. That is exactly what
+ * happened between 2026-04-16 and 2026-08-02.
+ */
+assertInside(ROOT, REPORT_DIR, "the Allure report directory");
+assertInside(ROOT, RESULTS_DIR, "the Allure results directory");
+
+// run() resolves the executable and passes args as a real vector with
+// shell:false where it can, so spaces are simply not special. It only
+// falls back to a quoted shell invocation for .cmd/.bat shims, which
+// Windows cannot execute directly — and `allure` is one.
+const r = run(
   "allure",
-  // Quoted for the same reason as run-tests.ts: shell:true means
-  // cmd.exe re-parses these, and an unquoted path containing a space
-  // is split. That is how a stray directory got created beside the
-  // repo, with --clean wiping whatever it found there.
-  ["generate", `"${RESULTS_DIR}"`, "-o", `"${REPORT_DIR}"`, "--clean"],
-  { stdio: "inherit", shell: true, env: { ...process.env } },
+  ["generate", RESULTS_DIR, "-o", REPORT_DIR, "--clean"],
+  { stdio: "inherit", env: { ...process.env } },
 );
 if (r.status !== 0) {
   console.error(`allure generate failed with code ${r.status}`);

@@ -12,7 +12,7 @@
  *   bun run scripts/build.ts <command> [args...]
  *   bun run scripts/build.ts help
  */
-import { spawnSync } from "node:child_process";
+import { run as safeRun } from "./lib/spawn.ts";
 import {
   cpSync,
   existsSync,
@@ -80,11 +80,14 @@ function run(
   cmd: string,
   args: string[],
   cwd: string = ROOT,
-  shell = true,
 ): void {
   const rel = path.relative(ROOT, cwd) || ".";
   console.log(`\n→ [${rel}] ${cmd} ${args.join(" ")}`);
-  const r = spawnSync(cmd, args, { cwd, stdio: "inherit", shell });
+  /* safeRun resolves the executable and spawns with shell:false where
+   * it can, so arguments containing spaces need no quoting and cmd.exe
+   * cannot re-split them. The old `shell` parameter is gone: callers no
+   * longer have to know which tools are .cmd shims. */
+  const r = safeRun(cmd, args, { cwd, stdio: "inherit" });
   if (r.error) throw r.error;
   if (r.status !== 0) {
     throw new Error(`${cmd} exited ${r.status} (in ${rel})`);
@@ -247,10 +250,9 @@ function packGo(): void {
     ["darwin", "arm64"],
   ]) {
     console.log(`\n→ [go] cross-build ${goos}/${goarch}`);
-    const r = spawnSync("go", ["build", "./..."], {
+    const r = safeRun("go", ["build", "./..."], {
       cwd: GO_DIR,
       stdio: "inherit",
-      shell: true,
       env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: "0" },
     });
     if (r.status !== 0) throw new Error(`go build failed for ${goos}/${goarch}`);

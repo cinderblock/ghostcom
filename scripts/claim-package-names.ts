@@ -37,7 +37,7 @@
  *   bun run scripts/claim-package-names.ts --publish  # actually claim
  */
 
-import { spawnSync } from "node:child_process";
+import { run } from "./lib/spawn.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -89,9 +89,8 @@ type Availability = "available" | "taken" | "unknown";
  * proxies both do this. It is the more robust of the two regardless.
  */
 function checkNpm(): Availability {
-  const r = spawnSync("npm", ["view", "ghostcom", "version"], {
+  const r = run("npm", ["view", "ghostcom", "version"], {
     encoding: "utf8",
-    shell: true,
   });
   if (r.status === 0) return "taken";
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
@@ -127,7 +126,7 @@ function run(cmd: string, args: string[], cwd: string): boolean {
     console.log("    [dry run — not executed]");
     return true;
   }
-  const r = spawnSync(cmd, args, { cwd, stdio: "inherit", shell: true });
+  const r = run(cmd, args, { cwd, stdio: "inherit" });
   return r.status === 0;
 }
 

@@ -23,7 +23,7 @@
  *   bun run scripts/check-api-parity.ts
  */
 
-import { spawnSync } from "node:child_process";
+import { run } from "./lib/spawn.ts";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
@@ -61,12 +61,14 @@ const API: ReadonlyArray<{ op: string; rust: string; python: string; go: string 
 /** Subcommands every CLI must offer. */
 const CLI_COMMANDS = ["status", "version", "list", "create", "destroy", "install-driver"];
 
-// shell defaults to true because `go`/`python` are resolved via PATH
-// shims on Windows. Pass false for an absolute executable path — going
-// through cmd.exe re-parses it and mangles paths containing spaces,
-// which this repository's own path does.
-function sh(cmd: string, args: string[], cwd: string, shell = true) {
-  return spawnSync(cmd, args, { cwd, encoding: "utf8", shell });
+/*
+ * run() resolves the executable and spawns with shell:false where it
+ * can, so callers no longer need to know which tools are .cmd shims,
+ * and an argument containing a space cannot be re-split by cmd.exe —
+ * which this repository's own path would otherwise trigger.
+ */
+function sh(cmd: string, args: string[], cwd: string) {
+  return run(cmd, args, { cwd, encoding: "utf8" });
 }
 
 // ── per-language surface extraction ───────────────────────────
@@ -100,7 +102,7 @@ function pythonSurface(): Set<string> {
     "print(json.dumps(sorted(set(" +
     "[m for c in (ghostcom.Control, ghostcom.Port, ghostcom.PortReader," +
     " ghostcom.PortWriter, ghostcom.SignalWatcher) for m in dir(c)]))))";
-  const r = sh("python", ["-c", `"${code}"`], path.join(ROOT, "python"));
+  const r = sh("python", ["-c", code], path.join(ROOT, "python"));
   if (r.status !== 0) {
     console.error("  python introspection failed:", r.stderr?.trim());
     return new Set();
@@ -168,7 +170,6 @@ const CLIS: Array<[string, () => string]> = [
         path.join(ROOT, "rust", "target", "release", "ghostcom.exe"),
         ["--help"],
         ROOT,
-        false,
       ).stdout ?? "",
   ],
   ["python", () => sh("python", ["-m", "ghostcom", "--help"], path.join(ROOT, "python")).stdout ?? ""],

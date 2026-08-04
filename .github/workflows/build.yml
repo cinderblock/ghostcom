@@ -58,6 +58,16 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # Static check, so it works here even though the runtime bug it
+      # guards cannot reproduce on a runner: GitHub checks out to a path
+      # with no spaces (D:\a\...), while the developer machine's path is
+      # "C:\Users\camer\git\Personal Projects\...". That asymmetry is
+      # exactly how an unquoted `allure generate -o <path> --clean` went
+      # unnoticed from 2026-04-16 to 2026-08-02 and wiped a directory
+      # beside the repo. Reading the source catches it anywhere.
+      - name: Spawn safety (no shell:true outside scripts/lib/spawn.ts)
+        run: bun run check:spawn
+
   # ── Rust native addon, one job per target architecture.
   #    Independent of the driver build — if the driver job is flaky on
   #    WDK install, this still gates merges.

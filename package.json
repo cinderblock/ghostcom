@@ -23,6 +23,9 @@
     "clean:ghostcom": "bun run scripts/build.ts clean:ghostcom",
     "test": "bun run scripts/build.ts test",
     "typecheck": "bun run scripts/build.ts typecheck",
+    "check:spawn": "bun run scripts/check-spawn-safety.ts",
+    "check:parity": "bun run scripts/check-api-parity.ts",
+    "check": "bun run check:spawn && bun run typecheck",
     "clean": "bun run scripts/build.ts clean",
     "report": "bun run scripts/generate-allure-report.ts",
     "report:publish": "bun run scripts/publish-allure-history.ts"
