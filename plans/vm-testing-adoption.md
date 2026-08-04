@@ -463,6 +463,122 @@ Host: ComDB `3,4,5,8`, zero GhostCOM devnodes.
 No file hung in either run, and no result was missing — versus three
 consecutive hangs on the old persistent-VM path.
 
+## Fixed (2026-08-04): the intermittent test-file hang
+
+Root cause: a **one-shot `CancelIoEx`** in the addon's worker teardown.
+
+Each worker loops "check the shutdown flag, then issue blocking I/O".
+Teardown set the flag, cancelled once, and joined. `CancelIoEx` cancels
+only I/O that is *already pending*, so a cancel landing between a
+worker's flag check and the I/O it then issues cancels nothing -- and
+that I/O pends forever with nobody left to cancel it. At teardown the
+peer never writes again, so `join()` blocks the **JS thread**: no event
+loop, no test timeout, no reporter flush, no exit, and `Stop-Process`
+cannot touch a thread in a kernel wait.
+
+All three workers had it (stream reader, stream writer, signal watcher).
+Fixed by `platform::cancel_and_join()`, which re-issues the cancel until
+the thread is observed finished -- sufficient because a worker re-checks
+the flag before every operation, so it can issue at most one more I/O.
+
+Verified: **65 consecutive clean runs** of `compat.test.ts` against a
+prior rate of about 1 hang in 7 (~4e-5 likely by chance), plus a full
+ephemeral suite where all 12 files produced JUnit XML.
+
+The route there is worth reading in ATTEMPTS.md: three cheaper
+hypotheses (wedged driver, addon lifecycle, one blocking test) were each
+disproved by measurement first.
+
+### Still open
+
+**The driver ignores serial read timeouts.** `IOCTL_SERIAL_SET_TIMEOUTS`
+is stored but only the `MAXDWORD` "return immediately" case is honoured
+(`comport.c:557`). A read that finds the ring empty is forwarded to
+`ComReadQueue` with no timer, so `SetCommTimeouts` with a real total
+timeout still blocks forever -- `SerialPort.ReadTimeout` would never
+fire.
+
+Proven directly: a synchronous `ReadFile` on an empty ring never
+returned (killed at 60s). Note this is **not** what caused the hang
+above, and blocking forever on all-zero timeouts is *correct* Win32
+behaviour -- this is a separate compat gap, and kernel work with
+bugcheck risk, so it was deliberately not bundled into the fix.
+
+## Things not to do
+
+- Don't `sc.exe delete GhostCOM` or `sc.exe stop GhostCOM` — zombie
+  service, unstoppable until reboot. (Standing project rule.)
+- Don't hand-pack the ComDB bitmap.
+- Don't assume a cleanup reporting "69/69 removed" left a good state —
+  check what it freed against what still owns a `PortName`.
+- Don't search for `ROOT\GhostCOM`; the controller is `ROOT\SYSTEM\000N`.
+- Don't disturb the cpp-port worktree's uncommitted `comport.cpp`.
+- Don't wait for the C++ migration to land before adopting the VM scripts.
+  They are independent, and the migration is mid-flight (step 2 of 5) with
+  16 known-red tests.
+
+---
+
+## Settled (2026-08-03)
+
+1. **Scope of Phase 2** — build the missing pieces, not just cherry-pick.
+   Done; see the Phase 2 progress list.
+2. **Interim leak hook** — land it now, independently. Done.
+3. **One VM at a time** — requested explicitly. Done via `vm-guard.ps1`.
+
+## Open questions for the user
+
+1. **Merge `vm-test-automation` to master?** The blocking condition is
+   now satisfied — it runs hands-off, verified. The branch forks at
+   master's tip and fast-forwards cleanly. *Recommendation: merge.*
+2. **Triage `enumeration.test.ts` (2/5 failing in the VM).** Needs a
+   host-vs-VM comparison to tell environment from regression.
+3. `scripts/setup-test-vm.ps1` is now superseded by
+   `build-vm-image.ps1` + `new-test-vm.ps1` (it hardcodes `C:\HyperV`,
+   which does not exist on this host, and drives Windows Setup by hand).
+   Delete it, or keep it? *Recommendation: delete — two VM-creation
+   paths is how someone follows the wrong one.*
+
+---
+
+## Final state (2026-08-04)
+
+Merged to master as `15e1100`. Master had moved by two commits from
+another session (the `--clean` data-loss fix), so this was a real merge,
+not a fast-forward. Only `ATTEMPTS.md` conflicted — both sides appended
+entries — resolved by keeping both in date order.
+
+Checked after merging: the other session's new `check:spawn` gate passes
+on this branch's code (the devnode sweep passes its argv as a vector and
+never uses `shell: true`), `bun run typecheck` passes, and
+`scripts/lib/spawn.ts` is byte-identical to master's.
+
+### Layer images on this host
+
+```
+ghostcom-base-10.0.26100.1742.1742.vhdx  10.22 GB  RO
+layer-deps-507a2b970994.vhdx              4.35 GB  RO   bun + Node + VC++, no project code
+layer-repo-f51a3519c812.vhdx              1.25 GB  RO   repo + node_modules
+```
+
+VMs: `GhostCOM-Test` only (Off). `GhostCOM-Cpp5` was deleted after
+confirming it was a plain differencing child of the base image with no
+checkpoints — a disposable build VM, ~4.9 GB reclaimed.
+
+Host: ComDB `3,4,5,8`, zero GhostCOM devnodes.
+
+### Two consecutive clean ephemeral runs
+
+| file | tests | failures |
+|---|---|---|
+| compat, e2e, enumeration, error-injection, large-write, port-scaling, port-selection, robustness, suite-hygiene | 46 | 0 |
+| serialport-pkg.node | 4 | 0 |
+| serialport-pkg.bun | 4 | 2 (expected, ISSUES.md) |
+| throughput | 5 | 1 (VM on the MB/s threshold) |
+
+No file hung in either run, and no result was missing — versus three
+consecutive hangs on the old persistent-VM path.
+
 ## Still open
 
 **An intermittent test-file hang.** Before the ephemeral model landed,

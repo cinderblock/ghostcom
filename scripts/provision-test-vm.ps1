@@ -139,10 +139,23 @@ foreach ($f in @('index.d.ts', 'package.json')) {
 }
 
 # scripts/: the test runner and its helpers.
+#
+# Recursive, deliberately. This used to copy only the top level, so when
+# run-tests.ts grew an `import from "./lib/spawn.ts"` the guest got a
+# runner that could not start:
+#   error: Cannot find module './lib/spawn.ts'
+# The suite died before any test file ran, wrote no allure-results, and
+# the failure surfaced as "the suite died" rather than "a file is
+# missing". Subdirectories are part of the runner now.
 New-Item -ItemType Directory -Path (Join-Path $staging 'scripts') -Force | Out-Null
-Get-ChildItem (Join-Path $repoRoot 'scripts') -File |
-    Where-Object { $_.Extension -in '.ts', '.ps1', '.js' } |
-    ForEach-Object { Copy-Item $_.FullName (Join-Path $staging "scripts\$($_.Name)") -Force }
+Get-ChildItem (Join-Path $repoRoot 'scripts') -File -Recurse |
+    Where-Object { $_.Extension -in '.ts', '.ps1', '.js', '.mjs' } |
+    ForEach-Object {
+        $rel = $_.FullName.Substring((Join-Path $repoRoot 'scripts').Length).TrimStart('\')
+        $dest = Join-Path $staging "scripts\$rel"
+        New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
+        Copy-Item $_.FullName $dest -Force
+    }
 
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal
