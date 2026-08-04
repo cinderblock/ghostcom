@@ -1,7 +1,19 @@
 # Host COM cleanup, and adopting VM-based driver testing on master
 
-**Status:** Phase 1 (host cleanup) **done**. Phase 2 (VM adoption) awaiting a
-scope decision — see "Open questions".
+**Status:** **DONE and merged to master** (`15e1100`, 2026-08-04).
+
+Phase 1 (host cleanup) and Phase 2 (VM adoption) are both complete.
+Driver testing now runs unattended in a VM on Docker-style layered
+images, and the host no longer accumulates phantom devnodes.
+
+Quick reference:
+
+```
+.\scripts\build-vm-layer.ps1 -Layer all      # cached; rebuilds only when deps change
+.\scripts\run-tests-in-vm.ps1 -Ephemeral     # throwaway layer, results copied back
+```
+
+One known issue is still open — see "Still open" at the end.
 
 ---
 
@@ -410,3 +422,77 @@ and the sweep needs elevation a plain `bun run test` may not have. Set
    which does not exist on this host, and drives Windows Setup by hand).
    Delete it, or keep it? *Recommendation: delete — two VM-creation
    paths is how someone follows the wrong one.*
+
+---
+
+## Final state (2026-08-04)
+
+Merged to master as `15e1100`. Master had moved by two commits from
+another session (the `--clean` data-loss fix), so this was a real merge,
+not a fast-forward. Only `ATTEMPTS.md` conflicted — both sides appended
+entries — resolved by keeping both in date order.
+
+Checked after merging: the other session's new `check:spawn` gate passes
+on this branch's code (the devnode sweep passes its argv as a vector and
+never uses `shell: true`), `bun run typecheck` passes, and
+`scripts/lib/spawn.ts` is byte-identical to master's.
+
+### Layer images on this host
+
+```
+ghostcom-base-10.0.26100.1742.1742.vhdx  10.22 GB  RO
+layer-deps-507a2b970994.vhdx              4.35 GB  RO   bun + Node + VC++, no project code
+layer-repo-f51a3519c812.vhdx              1.25 GB  RO   repo + node_modules
+```
+
+VMs: `GhostCOM-Test` only (Off). `GhostCOM-Cpp5` was deleted after
+confirming it was a plain differencing child of the base image with no
+checkpoints — a disposable build VM, ~4.9 GB reclaimed.
+
+Host: ComDB `3,4,5,8`, zero GhostCOM devnodes.
+
+### Two consecutive clean ephemeral runs
+
+| file | tests | failures |
+|---|---|---|
+| compat, e2e, enumeration, error-injection, large-write, port-scaling, port-selection, robustness, suite-hygiene | 46 | 0 |
+| serialport-pkg.node | 4 | 0 |
+| serialport-pkg.bun | 4 | 2 (expected, ISSUES.md) |
+| throughput | 5 | 1 (VM on the MB/s threshold) |
+
+No file hung in either run, and no result was missing — versus three
+consecutive hangs on the old persistent-VM path.
+
+## Still open
+
+**An intermittent test-file hang.** Before the ephemeral model landed,
+a file would occasionally wedge and never exit: `compat` + `enumeration`
+one run, `e2e` + `serialport-pkg.bun` the next. Which file hangs moves
+around, so it is a race rather than a bug in any one test.
+
+What was fixed is only the *harness's* vulnerability to it —
+`Start-Process -Wait` plus `taskkill /T /F` reaping means an orphan can
+no longer hold the whole run open for 40 minutes. **The underlying hang
+is not fixed and is not understood.** Two clean ephemeral runs is
+encouraging, not proof.
+
+If it recurs, the useful evidence is: which file, and what
+`Get-CimInstance Win32_Process -Filter "Name='bun.exe'"` shows in the
+guest at the time. `compat.test.ts` is the most suspicious starting
+point — it exercises blocking `WaitCommEvent`, synchronous `ReadFile`,
+and `PurgeComm RXABORT` on a pending overlapped read, which is exactly
+where a driver that fails to complete or cancel a request would hang.
+
+## Things not to do
+
+- Don't `sc.exe delete` / `sc.exe stop GhostCOM` (standing project rule).
+- Don't hand-pack the ComDB bitmap; go through `msports!ComDB*`.
+- Don't search for `ROOT\GhostCOM`; the controller is `ROOT\SYSTEM\000N`.
+- Don't write to a sealed layer or its base — every descendant is
+  silently invalidated and nothing reports it until a child fails to boot.
+- Don't assume "passes on my machine" for anything PnP. This workstation
+  had `ghostcom-port.inf` staged for months, which hid a bug every clean
+  install hits.
+- Don't add a stream redirect and assume a stderr failure is fixed.
+  Under `ErrorActionPreference='Stop'` the error is raised on the write,
+  before redirection matters.
