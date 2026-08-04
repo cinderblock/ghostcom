@@ -133,6 +133,55 @@ To enable test signing:
     }
 }
 
+# ── Stage the child-PDO package ────────────────────────────────
+#
+# ghostcom.inf installs the bus (Root\GhostCOM). The COM-port children it
+# enumerates are matched by a SEPARATE package, ghostcom-port.inf, and
+# nothing here used to install it.
+#
+# On a machine where it is missing, the child devnode comes up as
+#     class=(none)  status=Error  FriendlyName=(none)
+# because no INF matches its hardware ID. Everything the driver writes
+# itself still works -- SERIALCOMM, the \DosDevices symlink, opening
+# COM<N> -- so the port looks fine to SerialPort.Open() and to
+# GetPortNames(), and only the class-installer-dependent surfaces are
+# missing: the Ports class, the FriendlyName, and therefore
+# `Get-PnpDevice -Class Ports` and Win32_PnPEntity.
+#
+# That is exactly the split that showed up as enumeration.test.ts
+# failing 2 of 5 in a fresh VM while passing 5 of 5 on this workstation
+# -- where ghostcom-port.inf had been staged at some point in the past
+# and simply never came back out. Install it here so a clean machine and
+# a long-lived one agree.
+$portInf = Join-Path $DriverPath "ghostcom-port.inf"
+if (Test-Path $portInf) {
+    Write-Host ""
+    Write-Host "Staging child-PDO package ghostcom-port.inf..." -ForegroundColor Green
+    $portResult = & pnputil /add-driver $portInf /install 2>&1 | Out-String
+    Write-Host $portResult
+
+    # Same non-zero-but-fine cases as above: a package identical to the
+    # staged one reports "Added driver packages: 0".
+    $portOk = $false
+    foreach ($marker in @(
+        "Driver package added successfully",
+        "Driver package installed on device",
+        "Driver package is up-to-date on device"
+    )) {
+        if ($portResult -match [regex]::Escape($marker)) { $portOk = $true; break }
+    }
+    if (-not $portOk) {
+        Write-Warning @"
+ghostcom-port.inf was not staged. COM-port children will enumerate with
+no class and no FriendlyName, so they will be invisible to
+Get-PnpDevice -Class Ports and Win32_PnPEntity even though opening
+COM<N> still works.
+"@
+    }
+} else {
+    Write-Warning "ghostcom-port.inf not found next to ghostcom.inf. COM-port children will not join the Ports class."
+}
+
 Write-Host ""
 Write-Host "Driver installed successfully!" -ForegroundColor Green
 Write-Host ""

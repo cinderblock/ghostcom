@@ -2095,3 +2095,95 @@ the machines where the answer is "no". Use `Get-Command node
 - Do not use a bare native invocation to test for a command's presence.
 - Do not add a stream redirect and assume a stderr-related failure is
   fixed. Verify by running the thing, not by reading the diff.
+
+---
+
+## 2026-08-03 — enumeration fails 2/5 in a fresh VM: ghostcom-port.inf was never staged
+
+**The real cause, after one wrong diagnosis.**
+
+`enumeration.test.ts` passed 5/5 on this workstation and failed 2/5 in a
+fresh VM, same commit. The two failures were exactly the assertions that
+need the Ports class installer to have run:
+
+| Assertion | Fresh VM |
+|---|---|
+| SERIALCOMM contains our port | pass |
+| `GetPortNames()` includes it | pass |
+| `SerialPort.Open()` succeeds | pass |
+| `Get-PnpDevice -Class Ports` lists it | **fail** |
+| `Win32_PnPEntity` lists it | **fail** |
+
+### The wrong diagnosis, and what disproved it
+
+First read was "the class installer is slower in a guest than the test's
+fixed 500 ms settle". Plausible, and wrong. Replacing the sleep with a
+20-second poll changed nothing — the two tests then took **23.3 s and
+25.2 s**, i.e. they polled the entire budget and gave up. The port does
+not enumerate late in a VM. It never enumerates at all.
+
+Measuring also killed a supporting guess: those WMI queries are cheap in
+the guest (271 ms for a full `Win32_PnPEntity` scan, 36 ms filtered), so
+polling was never a cost problem either.
+
+### The actual cause
+
+`ghostcom.inf` installs the bus (`Root\GhostCOM`). The COM-port children
+it enumerates are matched by a **separate** package, `ghostcom-port.inf`
+— and `scripts/install-driver.ps1` only ever installed the first one.
+
+In the guest:
+
+```
+GhostcomInfInStore     : True
+GhostcomPortInfInStore : False
+child devnode          : GCOM\COMPORT\1&79F5D87&0&1  class=  status=Error  name=
+```
+
+No INF matches the child's hardware ID, so it has no class, no
+FriendlyName, and `Status=Error`. Everything the *driver* writes itself
+still works — SERIALCOMM, the symlink, opening `COM<N>` — which is
+precisely why three assertions passed and the class-installer-dependent
+two did not.
+
+This machine passed 5/5 only because `ghostcom-port.inf` had been staged
+here at some point (`oem56.inf`) and never removed. A long-lived
+workstation was hiding a bug that any clean machine reproduces
+immediately — including, eventually, any user's.
+
+### Proof of the fix
+
+Staging it by hand in the guest:
+
+```
+pnputil /add-driver C:\GhostCOM\ghostcom-port.inf /install
+  -> Driver package added successfully.  Published Name: oem1.inf
+  -> Driver package installed on device: GCOM\COMPort\1&79f5d87&0&1
+```
+
+immediately turned the same devnode into:
+
+```
+Class: Ports   Status: OK   FriendlyName: GhostCOM Virtual Serial Port (COM1)
+```
+
+and both failing queries started returning it.
+
+`install-driver.ps1` now stages `ghostcom-port.inf` alongside
+`ghostcom.inf`, and warns loudly if it is missing.
+
+### On the polling change
+
+The poll in `enumeration.test.ts` was justified by the wrong hypothesis,
+but it is kept: it returns immediately when the condition holds (no cost
+on the happy path) and, when it does not, it proves absence over 20
+seconds instead of asserting it at one arbitrary instant. That is what
+turned "maybe we looked too early" into "it never enumerates", which is
+what found the real bug.
+
+### Do not
+
+- Do not trust "passes on my machine" for anything PnP. A workstation
+  accumulates staged INFs, and the driver store is not part of the repo.
+- Do not conclude "timing" from a test that fails early. Make it wait
+  and watch what it does with the time.
