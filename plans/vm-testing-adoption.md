@@ -189,8 +189,38 @@ right call when run 1 failed mid-provision.
 - `serialport-pkg.bun.test.ts` (2/4) — **expected**, tracked in ISSUES.md.
 - `throughput.test.ts` (1/5) — absolute MB/s assertions; the VM sits on
   the threshold. Known; `compare-drivers.ps1` takes best-of-N for this.
-- `enumeration.test.ts` (2/5) — **not triaged.** Unknown whether
-  VM-specific or real. This is the open question.
+- `enumeration.test.ts` (2/5) — **triaged and fixed** (`9718175`).
+
+#### enumeration.test.ts — resolved, not a regression
+
+Ran the same commit on the host: **5/5 pass**. In the VM: 3/5. So it is
+environmental.
+
+The mechanism is precise, not a guess. A port becoming visible to PnP is
+*two* events — the driver creates the child devnode, then the Ports
+class installer runs and gives it a `FriendlyName` and `Status=OK`. Only
+the second makes it visible to `Get-PnpDevice -Class Ports` and
+`Win32_PnPEntity`.
+
+That split matches the failure signature exactly:
+
+| Assertion | Needs class installer? | VM |
+|---|---|---|
+| SERIALCOMM contains our port | no | pass |
+| `GetPortNames()` includes it | no | pass |
+| `SerialPort.Open()` succeeds | no | pass |
+| `Get-PnpDevice -Class Ports` lists it | **yes** | **fail** |
+| `Win32_PnPEntity` lists it | **yes** | **fail** |
+
+`beforeEach` settled for a fixed 500 ms, which covers the gap on this
+workstation and not in a guest. Raising the sleep would just re-tune the
+flake for one more machine, so the two affected assertions now poll for
+the condition with a real timeout. They are unchanged otherwise and
+still fail if the port never enumerates.
+
+Verified 5/5 on the host afterwards in the *same* wall time (13.8s vs
+15.0s), i.e. the poll returns immediately rather than padding each test.
+**Not yet re-run in the VM** — that is the confirming step.
 
 ### Known gaps in the VM path
 
@@ -220,22 +250,40 @@ write). Relax the preference across the call and judge by exit code or
 artifact. Remote scriptblocks inherit the *client's* preference, which
 is how one setting reached five call sites. Full writeup in ATTEMPTS.md.
 
-### Currently BLOCKED
+### Currently BLOCKED — one confirming run
 
-A full suite run with Node present has **not** happened. The concurrency
-guard refused it — correctly — because a second VM, `GhostCOM-Cpp5`, is
-running for the cpp-port work (that worktree is at "step 5, piece 1"
-with uncommitted changes).
+Everything is implemented. What has **not** happened is a single VM run
+to confirm two things at once:
 
-`GhostCOM-Test` was stopped so only one VM is up. To finish:
+1. `node test files run: 1` in the summary (Node is installed; the node
+   half of the suite has still never executed in the guest).
+2. `enumeration.test.ts` at 5/5 in the VM with the polling fix.
+
+The concurrency guard refused the run — correctly — because a second VM,
+`GhostCOM-Cpp5`, is up for the cpp-port work (that worktree is at "step
+5, piece 1" with uncommitted changes, and the VM has been restarted
+mid-session, so it is in active use).
+
+`GhostCOM-Test` was stopped so only one VM is running. To finish:
 
 ```
 # once GhostCOM-Cpp5 is off
 .\scripts\run-tests-in-vm.ps1
 ```
 
-Watch for `node test files run: 1` in the summary — that is the thing
-this was all for. Then triage `enumeration.test.ts`.
+Expect a from-`clean` provision (bun + VC++ + Node + repo), a fresh
+`provisioned` checkpoint, then the suite. The remaining known-red files
+should be `serialport-pkg` only, with `throughput` possibly flaky on
+threshold.
+
+### The guard, validated in production
+
+Worth recording because it was not a planned test. While this branch was
+being built, the cpp-port session created and started `GhostCOM-Cpp5`
+unprompted. The guard blocked this session's run rather than letting two
+VMs contend — the exact scenario it was asked for. It cannot stop the
+peer (their branch has no guard yet), which is another argument for
+merging.
 
 ### Note on the guard's limits
 
