@@ -150,15 +150,29 @@ try {
                 # Download to a file and run it as a script, rather than
                 # piping into Invoke-Expression. The installer writes a
                 # curl-style progress bar straight to the host, which a
-                # remote runspace cannot service - the pipe form dies
-                # with an EMPTY exception message, which is impossible to
-                # diagnose from the caller. As a script file it works.
+                # remote runspace cannot service.
+                #
+                # Running it as a script file is necessary but NOT
+                # sufficient: `2>&1 | Out-Null` still routes the child's
+                # output through the runspace, and the progress writes
+                # break it there. The observed failure was the exception
+                # message coming back as literal curl progress --
+                # "FAILED: #=#=#" -- with the install having done
+                # nothing. Redirect EVERY stream (*>) to a file inside
+                # the guest so nothing crosses the runspace boundary at
+                # all. Verified: same installer, same guest, exit 0 and
+                # bun 1.3.14 present.
                 $inst = Join-Path $env:TEMP 'bun-install.ps1'
+                $log  = Join-Path $env:TEMP 'bun-install.log'
                 Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -UseBasicParsing -OutFile $inst
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst 2>&1 | Out-Null
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst *> $log
+                $rc = $LASTEXITCODE
                 Remove-Item $inst -Force -ErrorAction SilentlyContinue
                 if (Test-Path $bunExe) { return "installed ($(& $bunExe --version))" }
-                return 'FAILED: installer ran but bun.exe is absent'
+                # Only the tail, and only on failure: the log is mostly
+                # progress-bar noise.
+                $tail = (Get-Content $log -Tail 5 -ErrorAction SilentlyContinue) -join ' / '
+                return "FAILED: installer exited $rc but bun.exe is absent. $tail"
             } catch {
                 return "FAILED: $($_.Exception.Message)"
             }

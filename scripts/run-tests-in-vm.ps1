@@ -148,9 +148,21 @@ $hasRepo = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $guest
 
 if (-not $SkipProvision -and -not $hasRepo) {
     Write-Host 'Guest has no repo -- provisioning...' -ForegroundColor Yellow
-    & (Join-Path $PSScriptRoot 'provision-test-vm.ps1') `
-        -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
-    if ($LASTEXITCODE -ne 0) { throw "provision-test-vm.ps1 failed ($LASTEXITCODE)." }
+    # No $LASTEXITCODE check here, deliberately. These are PowerShell
+    # scripts invoked in-process, so $LASTEXITCODE still holds whatever
+    # the last NATIVE command inside them set -- cargo, msbuild, signtool
+    # -- not the script's outcome. Testing it produces spurious failures
+    # for successful runs. (This is the same trap this branch fixes in
+    # deploy-to-vm.ps1's call to build-driver.ps1, where the fix was to
+    # spawn a child process; here the scripts throw on failure and
+    # $ErrorActionPreference = 'Stop' propagates that, so letting the
+    # exception travel is both simpler and correct.)
+    try {
+        & (Join-Path $PSScriptRoot 'provision-test-vm.ps1') `
+            -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
+    } catch {
+        throw "provision-test-vm.ps1 failed: $_"
+    }
 
     # Snapshot the provisioned-but-driverless state, so every later run
     # rolls back to here in seconds instead of re-provisioning.
@@ -165,9 +177,15 @@ if (-not $SkipProvision -and -not $hasRepo) {
 # ── Deploy the driver under test ───────────────────────────────
 if (-not $SkipDeploy) {
     Write-Host 'Deploying driver...' -ForegroundColor Yellow
-    & (Join-Path $PSScriptRoot 'deploy-to-vm.ps1') `
-        -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
-    if ($LASTEXITCODE -ne 0) { throw "deploy-to-vm.ps1 failed ($LASTEXITCODE)." }
+    # Same reasoning as the provision call above: let the exception
+    # propagate rather than trusting $LASTEXITCODE from an in-process
+    # PowerShell script.
+    try {
+        & (Join-Path $PSScriptRoot 'deploy-to-vm.ps1') `
+            -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
+    } catch {
+        throw "deploy-to-vm.ps1 failed: $_"
+    }
 }
 
 # ── Run the suite in the guest ─────────────────────────────────
