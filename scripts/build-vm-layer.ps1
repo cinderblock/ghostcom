@@ -95,16 +95,41 @@ function Start-BuilderVM {
     Set-GcomVmMarker -VMName $builderVM
     Start-VM -Name $builderVM
 
-    Write-Host '  waiting for the guest...' -ForegroundColor DarkGray
+    # Wait for the READINESS MARKER, not merely for PowerShell Direct to
+    # answer. Those are different moments and the gap is minutes:
+    # PowerShell Direct starts responding while the guest is still inside
+    # OOBE running FirstLogonCommands as a temporary account. Work
+    # started in that window gets torn down mid-flight when the real
+    # logon happens -- observed here as the Node MSI dying with
+    # "The Hyper-V socket target process has ended."
+    #
+    # new-test-vm.ps1 already learned this; C:\ghostcom-image-ready.txt
+    # is written by the last FirstLogonCommand, so it is the signal that
+    # OOBE finished and the real account is logged on.
+    Write-Host '  waiting for the guest to finish first-boot provisioning...' -ForegroundColor DarkGray
     $deadline = (Get-Date).AddMinutes($ReadyTimeoutMinutes)
+    $sawDirect = $false
     while ((Get-Date) -lt $deadline) {
+        $marker = $null
         try {
-            Invoke-Command -VMName $builderVM -Credential $cred -ScriptBlock { 1 } -ErrorAction Stop | Out-Null
-            Write-Host '  guest reachable.' -ForegroundColor Green
+            $marker = Invoke-Command -VMName $builderVM -Credential $cred -ErrorAction Stop `
+                          -ScriptBlock { Test-Path C:\ghostcom-image-ready.txt }
+            if (-not $sawDirect) {
+                $sawDirect = $true
+                Write-Host '  PowerShell Direct answering; waiting for OOBE to finish...' -ForegroundColor DarkGray
+            }
+        } catch { }
+        if ($marker) {
+            # Settle briefly: the marker is written by the last
+            # FirstLogonCommand, which is not quite the same instant as
+            # the shell being idle.
+            Start-Sleep -Seconds 10
+            Write-Host '  guest provisioned and logged on.' -ForegroundColor Green
             return
-        } catch { Start-Sleep -Seconds 5 }
+        }
+        Start-Sleep -Seconds 10
     }
-    throw "Builder guest never became reachable within $ReadyTimeoutMinutes minutes."
+    throw "Builder guest never finished first-boot provisioning within $ReadyTimeoutMinutes minutes. Console: vmconnect localhost '$builderVM'"
 }
 
 function Stop-BuilderVM {
