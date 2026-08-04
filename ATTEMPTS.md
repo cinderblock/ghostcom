@@ -2187,3 +2187,93 @@ what found the real bug.
   accumulates staged INFs, and the driver store is not part of the repo.
 - Do not conclude "timing" from a test that fails early. Make it wait
   and watch what it does with the time.
+
+---
+
+## 2026-08-04 — Layered VM images: base -> deps -> repo -> ephemeral
+
+Hyper-V differencing disks used as container layers. Working end to end.
+
+```
+base   ghostcom-base-10.0.26100.1742.1742.vhdx  10.22 GB  RO
+deps   layer-deps-507a2b970994.vhdx              4.35 GB  RO   bun + Node + VC++, no project code
+repo   layer-repo-f51a3519c812.vhdx              1.25 GB  RO   repo + node_modules
+run    run-<pid>.vhdx                            ephemeral, deleted after the run
+```
+
+`.\scripts\build-vm-layer.ps1 -Layer all` builds and seals the cached
+layers; `.\scripts\run-tests-in-vm.ps1 -Ephemeral` stacks a throwaway
+disk on `repo`, overlays the current checkout, runs, extracts
+`allure-results/`, then destroys the disk.
+
+### Things that bit, worth not re-discovering
+
+**`New-VHD` refuses `.avhdx`.** Hyper-V names its own checkpoint disks
+`.avhdx`, so it looks like the natural extension for a scratch layer. It
+is not creatable: *"The file extension ... is invalid. Virtual hard disk
+for this operation must have a .vhd or .vhdx extension."* Use `.vhdx`.
+
+**A layer builder must wait for the readiness marker, not for
+PowerShell Direct.** Booting the base image fresh, PowerShell Direct
+starts answering *minutes* before the guest is usable — it responds
+while OOBE is still running FirstLogonCommands under a temporary
+account. Work started in that window dies when the real logon takes
+over; observed as the Node MSI failing with **"The Hyper-V socket target
+process has ended."** Wait for `C:\ghostcom-image-ready.txt`.
+`new-test-vm.ps1` already knew this; the builder had to learn it again.
+
+**Seal every parent read-only.** A write to a parent silently
+invalidates every descendant, and nothing reports it until a child fails
+to boot. `New-DiffDisk` refuses to stack on a writable parent, and
+`Set-LayerUnsealed` refuses while descendants exist.
+
+**"Exists" is not "usable".** The first deps build died half-way and
+left a 4 GB VHDX behind. A layer counts as usable only if its sidecar
+manifest says `sealed`, so the corpse was correctly ignored rather than
+reused as a toolchain image.
+
+**Shut the builder guest down cleanly before sealing.** A `TurnOff` can
+leave the filesystem mid-write, and every child inherits that.
+
+**Overlay, do not wipe.** The ephemeral layer lands the current checkout
+on a repo layer that already contains `node_modules`. The old copy step
+began with `Remove-Item -Recurse`, which would delete the single most
+expensive cached artifact. `-Overlay` keeps the tree and lets
+`Expand-Archive` overwrite file by file, then skips `bun install`
+(the lockfile cannot have changed — a lockfile change produces a
+different layer key).
+
+**Delete the ephemeral layer only after the results are off the guest.**
+Teardown before extraction throws away the only thing the run produced.
+
+### Cache keys
+
+`deps` keys on the toolchain spec; `repo` keys on `bun.lock` +
+`package.json`. Source changes deliberately do **not** invalidate the
+repo layer — they belong to the ephemeral layer — or every commit would
+trigger a multi-minute rebuild.
+
+### Result of the first ephemeral run
+
+| file | tests | failures |
+|---|---|---|
+| compat | 5 | 0 |
+| e2e | 8 | 0 |
+| enumeration | 5 | **0** |
+| error-injection | 11 | 0 |
+| large-write | 2 | 0 |
+| port-scaling | 6 | 0 |
+| port-selection | 3 | 0 |
+| robustness | 5 | 0 |
+| serialport-pkg.bun | 4 | 2 (expected, ISSUES.md) |
+| **serialport-pkg.node** | **4** | **0** |
+| suite-hygiene | 1 | 0 |
+| throughput | 5 | 1 (VM on the MB/s threshold) |
+
+`serialport-pkg.node` passing 4/4 while `serialport-pkg.bun` fails 2/4
+on the same machine, same driver, is the point of having Node in the
+guest: it isolates the failure to Bun's event loop rather than the
+driver, exactly as ISSUES.md claims.
+
+Afterwards: ephemeral disk gone, all three parents still read-only, host
+ComDB unchanged at 3,4,5,8 with zero GhostCOM devnodes.

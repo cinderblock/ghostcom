@@ -80,12 +80,14 @@ $repoRoot   = Split-Path -Parent $PSScriptRoot
 $resultsDir = Join-Path $repoRoot 'allure-results'
 $guestRepo  = 'C:\ghostcom-repo'
 
+# Rename before announcing, or the banner reports the persistent VM for
+# a run that never touches it.
+if ($Ephemeral) { $VMName = "GhostCOM-Run-$PID" }
+
 Write-Host 'GhostCOM suite in VM' -ForegroundColor Cyan
 Write-Host '====================' -ForegroundColor Cyan
-Write-Host "  VM:   $VMName"
+Write-Host "  VM:   $VMName$(if ($Ephemeral) { ' (ephemeral)' })"
 Write-Host "  repo: $repoRoot"
-
-if ($Ephemeral) { $VMName = "GhostCOM-Run-$PID" }
 
 # ── Concurrency ────────────────────────────────────────────────
 Enter-GcomVmLock -VMName $VMName -Activity 'run-tests-in-vm'
@@ -119,7 +121,10 @@ Build the layers first (cached; only re-runs when deps change):
 "@
     }
 
-    $ephemeralDisk = Join-Path (Get-VmImageRoot) "run-$PID.avhdx"
+    # .vhdx, not .avhdx: Hyper-V names its own checkpoint disks .avhdx,
+    # but New-VHD refuses to create one ("the file extension is
+    # invalid"). This is an ordinary differencing disk that we manage.
+    $ephemeralDisk = Join-Path (Get-VmImageRoot) "run-$PID.vhdx"
     Write-Host "ephemeral layer off $(Split-Path $repoLayer -Leaf)" -ForegroundColor Gray
     New-DiffDisk -Parent $repoLayer -Path $ephemeralDisk | Out-Null
 
