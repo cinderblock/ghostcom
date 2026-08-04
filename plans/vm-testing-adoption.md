@@ -111,7 +111,82 @@ it). `414d0a7` documents it in ATTEMPTS.md.
 
 ---
 
-## Phase 2 — VM adoption (NOT STARTED)
+## Phase 2 — VM adoption (IN PROGRESS)
+
+Branch `vm-test-automation`, worktree
+`C:\Users\camer\.t3\worktrees\node-null\vm-test-automation`.
+
+### Done
+
+- [x] Cherry-picked the seven scripts + `plans/driver-test-vm.md` onto a
+      branch off master, unmodified, as a reviewable baseline (`88d7933`).
+- [x] `scripts/vm-guard.ps1` — one test VM per host. Mutex (stops our own
+      scripts racing) + live Hyper-V check (catches a VM started by hand).
+      Wired into `new-test-vm`, `deploy-to-vm`, `smoke-test-vm`,
+      `compare-drivers`, `run-tests-in-vm`.
+- [x] `scripts/vm-guard.tests.ps1` — covers both layers including a real
+      second `powershell.exe`. Passes.
+- [x] `scripts/run-tests-in-vm.ps1` — the runner that was advertised in
+      two scripts but never existed. Rollback → deploy → run
+      `run-tests.ts` in guest → copy `allure-results/` back → regenerate
+      report → exit with the suite's code. Adds a `provisioned`
+      checkpoint as the per-run baseline.
+- [x] `new-test-vm.ps1` takes the `clean` checkpoint its comment always
+      promised; readiness timeout throws instead of warning.
+- [x] `deploy-to-vm.ps1` — unhealthy driver is fatal; build exit code
+      read from a child process instead of a meaningless `$LASTEXITCODE`.
+- [x] `provision-test-vm.ps1` — `bun install` and the addon probe now
+      assert instead of printing.
+- [x] `compare-drivers.ps1` — exits 1 on regression, 2 on NO DATA.
+- [x] `run-tests.ts` — post-suite devnode/ComDB sweep (the interim
+      mitigation below), plus `GCOM_SKIP_ALLURE_REPORT`.
+- [x] Pruned the stale sections of `plans/driver-test-vm.md`.
+
+### Verified
+
+- All ten VM scripts parse.
+- Guard self-test passes, including cross-process exclusion.
+- A real entry point (`smoke-test-vm.ps1`) refuses a second VM and exits 1.
+  *(Note: `... | Select-Object -First N` masks `$LASTEXITCODE` — check
+  exit codes on an unpiped invocation, or you will read a false 0.)*
+- `scripts/run-tests.ts` typechecks clean under `--strict`. **`bun run
+  typecheck` does not cover `scripts/`** — it compiles `node/ts` only, so
+  changes there must be checked separately.
+- The sweep command runs clean and reports "Nothing leaked."
+
+### NOT yet verified — the honest gap
+
+**`run-tests-in-vm.ps1` has not been run end to end.** Its individual
+pieces are checked, but the full rollback → deploy → run → copy-back
+path has never executed.
+
+It was not run because the VM is currently **in use by another session**.
+Probed 2026-08-03: guest has 1 live `bun` process and 67 `GCOM\COMPORT`
+devnodes, i.e. the cpp-port worktree is mid-suite in there. Running
+against it would have corrupted their results, and a checkpoint rollback
+would have destroyed the run outright.
+
+Next session: confirm the VM is idle, then run
+
+```
+.\scripts\run-tests-in-vm.ps1
+```
+
+Expect the first run to create the `provisioned` checkpoint. Watch for:
+copy-back finding `allure-results/`, the report regenerating on the host,
+and the exit code matching the suite verdict.
+
+### Note on the guard's limits
+
+The mutex serialises anything that dot-sources `vm-guard.ps1`. It cannot
+see runs launched from a branch that does not have the guard yet — which
+is exactly the cpp-port worktree today. Until this branch merges, a
+collision on the shared VM is still possible; check for live `bun`
+processes in the guest before starting a run.
+
+---
+
+## Phase 2 — original assessment
 
 ### What already exists, on the branch only
 
@@ -177,13 +252,18 @@ driver install and verification are all genuinely hands-off.
 
 ---
 
-## Interim mitigation (cheap, independent of Phase 2)
+## Interim mitigation (DONE)
 
-Until the VM path is the default, the host will keep leaking on every run.
-`run-tests.ts` already has a `runCleanup()` that calls
+Until the VM path is the default, the host keeps leaking on every run.
+`run-tests.ts` already had a `runCleanup()` calling
 `node/tests/cleanup.js` — but that releases *ports*, not the devnodes and
-ComDB claims they leave behind. A post-run `clean-ghostcom.ps1` call would
-stop the host re-accumulating 69 phantoms. Not yet done.
+ComDB claims they leave behind.
+
+`sweepLeakedDevnodes()` now runs after the summary and shells out to
+`clean-ghostcom.ps1 -Force -Uninstall`. Advisory only: it never fails the
+suite, because a leak is a tracked driver bug rather than a test result,
+and the sweep needs elevation a plain `bun run test` may not have. Set
+`GCOM_SKIP_DEVNODE_SWEEP` to disable.
 
 ---
 
@@ -202,11 +282,22 @@ stop the host re-accumulating 69 phantoms. Not yet done.
 
 ---
 
+## Settled (2026-08-03)
+
+1. **Scope of Phase 2** — build the missing pieces, not just cherry-pick.
+   Done; see the Phase 2 progress list.
+2. **Interim leak hook** — land it now, independently. Done.
+3. **One VM at a time** — requested explicitly. Done via `vm-guard.ps1`.
+
 ## Open questions for the user
 
-1. **Scope of Phase 2.** Cherry-pick the 75–80% as-is and keep a human in
-   the loop, or also build the missing pieces (items 1–5 above) so a run
-   is genuinely hands-off and CI-gateable? *Recommendation: build the
-   missing pieces — the gap is exactly "does a human have to watch it".*
-2. Should the interim `run-tests.ts` → `clean-ghostcom.ps1` hook land now,
-   independently? *Recommendation: yes, it's small and stops the bleeding.*
+1. End-to-end run of `run-tests-in-vm.ps1` is still outstanding, blocked
+   on the VM being busy. Run it when the cpp-port session is idle.
+2. Merge `vm-test-automation` to master before or after that run?
+   *Recommendation: after — the branch's value is that a run is
+   hands-off, and that claim is untested until it runs once.*
+3. `scripts/setup-test-vm.ps1` is now superseded by
+   `build-vm-image.ps1` + `new-test-vm.ps1` (it hardcodes `C:\HyperV`,
+   which does not exist on this host, and drives Windows Setup by hand).
+   Delete it, or keep it? *Recommendation: delete — two VM-creation
+   paths is how someone follows the wrong one.*
