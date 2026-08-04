@@ -1980,10 +1980,26 @@ devnodes. Verified afterwards from inside the guest: 0 `GCOM\COMPORT`
 devnodes, 0 ComDB claims, 0 `PortName` owners — exactly the desired end
 state.
 
-But the summary printed `COM numbers freed: (none)` alongside those 66
-removals, which cannot both be true of a machine that ended with an
-empty ComDB. **The end state is right; the reporting is wrong.** Not yet
-diagnosed — do not trust that line as evidence of anything until it is.
+The summary printed `COM numbers freed: (none)` alongside those 66
+removals.
+
+**Correction to an earlier reading of this.** That was first written up
+here as "cannot both be true". It can. `freed` is computed as
+`claims_before - claims_after`, so it is `(none)` whenever ComDB was
+*already empty at scan time* — and a guest can hold 66 GhostCOM devnodes
+with an empty ComDB, because the driver writes `PortName` itself via the
+QUERY_ID hook and msports then uses that value instead of allocating one
+(see the 2026-04 entry, "the Ports class installer... if already set, it
+uses that value instead of allocating from ComDB").
+
+So the likely reading is that `(none)` was **correct for that guest**,
+and the host/guest difference is that the host's ComDB was seeded by
+real serial hardware while a fresh guest has none.
+
+Still unconfirmed: nobody has looked at whether the guest's ComDB
+registry value even exists. Check that before treating either the number
+or the theory as settled. The end state — 0 devnodes, 0 claims — is
+measured and is not in question.
 
 ---
 

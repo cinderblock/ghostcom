@@ -194,12 +194,48 @@ right call when run 1 failed mid-provision.
 
 ### Known gaps in the VM path
 
-- **No Node.js in the guest image**, so the node suite skips entirely and
-  `serialport-pkg.node.test.mjs` never runs there. Host covers it; VM
-  does not. Add it to `build-vm-image.ps1` or `provision-test-vm.ps1`.
-- The sweep's `COM numbers freed:` line reported `(none)` alongside 66
-  removals on a guest that ended with an empty ComDB. End state correct,
-  reporting wrong, undiagnosed. Do not trust that line yet.
+- ~~**No Node.js in the guest**~~ — **fixed** (`155d836`).
+  `provision-test-vm.ps1` installs it from the official MSI, defaulting
+  to the *host's* node version so host-vs-VM comparisons isolate the
+  driver rather than also varying the runtime. Verified installing
+  cleanly (v24.18.0, msiexec exit 0) on a from-`clean` provision.
+  **The node half of the suite has not yet actually run** — see below.
+- The sweep's `COM numbers freed: (none)` line is probably **correct**,
+  not a bug. See the correction in ATTEMPTS.md: `freed` is
+  before-minus-after, so it is empty when ComDB was already empty, and a
+  guest can hold GhostCOM devnodes with an empty ComDB because the
+  driver writes `PortName` itself rather than allocating from msports.
+  Unconfirmed: whether the guest's ComDB value exists at all.
+
+### The big one: stderr under `ErrorActionPreference = 'Stop'`
+
+Cost three misleading failures. Under `Stop`, **any native command's
+stderr write becomes a terminating error carrying that text as its
+message — even on exit 0.** Seen as `#=#=#` (curl progress, read as "no
+network" — the network was fine), `Saved lockfile`, and it would have
+hit `bun test` on its first failing assertion.
+
+Redirection does not fix it (`2>&1`, `*>` — the error is raised on the
+write). Relax the preference across the call and judge by exit code or
+artifact. Remote scriptblocks inherit the *client's* preference, which
+is how one setting reached five call sites. Full writeup in ATTEMPTS.md.
+
+### Currently BLOCKED
+
+A full suite run with Node present has **not** happened. The concurrency
+guard refused it — correctly — because a second VM, `GhostCOM-Cpp5`, is
+running for the cpp-port work (that worktree is at "step 5, piece 1"
+with uncommitted changes).
+
+`GhostCOM-Test` was stopped so only one VM is up. To finish:
+
+```
+# once GhostCOM-Cpp5 is off
+.\scripts\run-tests-in-vm.ps1
+```
+
+Watch for `node test files run: 1` in the summary — that is the thing
+this was all for. Then triage `enumeration.test.ts`.
 
 ### Note on the guard's limits
 
