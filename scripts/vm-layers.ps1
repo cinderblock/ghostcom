@@ -111,16 +111,45 @@ function Get-RepoSpec {
     param([Parameter(Mandatory)][string]$RepoRoot)
 
     $parts = @()
-    foreach ($rel in @('bun.lock', 'package.json', 'node\package.json')) {
+
+    # bun.lock is the resolved graph, so hash it whole.
+    $lock = Join-Path $RepoRoot 'bun.lock'
+    $parts += if (Test-Path $lock) {
+        "bun.lock:$((Get-FileHash -Path $lock -Algorithm SHA256).Hash)"
+    } else { 'bun.lock:absent' }
+
+    # package.json: hash ONLY the dependency fields, not the whole file.
+    #
+    # Hashing the file wholesale means adding an unrelated script entry
+    # invalidates a multi-minute layer rebuild for a change that cannot
+    # affect node_modules. That happened immediately: merging another
+    # session's work added a "check:spawn" script and the cached repo
+    # layer was discarded for it.
+    foreach ($rel in @('package.json', 'node\package.json')) {
         $p = Join-Path $RepoRoot $rel
-        if (Test-Path $p) {
-            $h = (Get-FileHash -Path $p -Algorithm SHA256).Hash
-            $parts += "${rel}:${h}"
-        } else {
-            $parts += "${rel}:absent"
+        if (-not (Test-Path $p)) { $parts += "${rel}:absent"; continue }
+        try {
+            $j = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+            $deps = [ordered]@{}
+            foreach ($field in @('dependencies', 'devDependencies', 'peerDependencies',
+                                 'optionalDependencies', 'trustedDependencies', 'overrides', 'resolutions')) {
+                if ($j.PSObject.Properties.Name -contains $field) {
+                    # Sort by name so key order in the file cannot change the hash.
+                    $sorted = [ordered]@{}
+                    foreach ($prop in ($j.$field.PSObject.Properties | Sort-Object Name)) {
+                        $sorted[$prop.Name] = "$($prop.Value)"
+                    }
+                    $deps[$field] = $sorted
+                }
+            }
+            $parts += "${rel}:$($deps | ConvertTo-Json -Depth 6 -Compress)"
+        } catch {
+            # Unparseable package.json: fall back to the whole file rather
+            # than silently treating it as having no dependencies.
+            $parts += "${rel}:raw:$((Get-FileHash -Path $p -Algorithm SHA256).Hash)"
         }
     }
-    return [ordered]@{ inputs = $parts; schema = 1 }
+    return [ordered]@{ inputs = $parts; schema = 2 }
 }
 
 function Get-LayerPath {
