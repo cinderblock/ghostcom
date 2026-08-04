@@ -1886,3 +1886,67 @@ COM numbers.**
 - Do not assume a cleanup that reports "69/69 removed" left the machine
   in a good state. Check what it freed against what still owns a
   `PortName`.
+
+---
+
+## 2026-08-04 — Incident: a test-report script destroyed data outside the repo
+
+The worst bug this project has produced, and it was in tooling, not the
+driver.
+
+### What happened
+
+`scripts/generate-allure-report.ts` invoked
+
+```ts
+spawnSync("allure", ["generate", RESULTS_DIR, "-o", REPORT_DIR, "--clean"],
+          { shell: true })
+```
+
+`shell: true` does not pass arguments as a vector. It joins them into
+one string for `cmd.exe`, which re-parses it, so an argument containing
+a space becomes two arguments. This repository's own path contains a
+space, so `-o <repo>\allure-report` arrived truncated at the space.
+
+`allure generate --clean` **deletes its output directory before
+writing**. So every test-suite run targeted, and wiped, a directory
+outside the repository — one that held real work. This ran from
+2026-04-16 (`324dc24`) to 2026-08-02 (`9d1afa1`).
+
+### Why it survived nearly four months
+
+- **Every symptom was silent.** No error, no non-zero exit. The suite
+  reported success while writing its JUnit XML nowhere.
+- **CI cannot reproduce it.** GitHub runners check out to `D:\a\...`,
+  which has no spaces. The bug only exists on a machine whose path has
+  one. Review and CI would pass a regression exactly as they passed the
+  original.
+- **The evidence self-erases.** By the time anyone inspects the
+  wrongly-targeted directory, `--clean` has already replaced its
+  contents with a fresh report. Inspecting it proves only what is there
+  *now*, never what was there before. An inspection on 2026-08-02
+  concluded "purely generated output" and that conclusion, while true
+  of the moment, said nothing about what had been destroyed.
+
+### Fixes (196b6e1)
+
+- `scripts/lib/spawn.ts` — `run()` resolves the executable and spawns
+  with `shell: false`, so arguments reach the child as a vector and
+  spaces are not special. Quoting is a convention; this is structural.
+- `assertInside()` before any destructive path use. Note it would NOT
+  have caught this bug — the path was computed correctly and corrupted
+  downstream in `cmd.exe`. It covers a different failure.
+- `scripts/check-spawn-safety.ts` — bans `shell: true` outside the
+  helper, wired into `bun run check` and CI. A static check works even
+  where the runtime bug cannot reproduce.
+
+### Do not
+
+- Do not use `shell: true`. Use `run()` from `scripts/lib/spawn.ts`.
+- Do not "fix" this class by hand-quoting an interpolated path. That is
+  what `9d1afa1` did; it is correct only until the next edit.
+- Do not treat "I inspected the directory and it only held generated
+  files" as evidence that nothing was lost, when the tool involved
+  cleans its target first. It is evidence about the aftermath only.
+- Do not delete anything outside the repository to tidy up. Report it
+  and let the owner decide.
