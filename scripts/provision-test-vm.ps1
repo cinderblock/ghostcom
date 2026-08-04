@@ -48,6 +48,15 @@ param(
     [string]$AdminPassword = 'GhostCOM!23',
     [switch]$SkipBun,
     [switch]$SkipNode,
+    [switch]$SkipVcRedist,
+    # Install the toolchain only, no project code. This is what makes a
+    # `deps` image layer reusable by other projects on this host --
+    # see scripts/vm-layers.ps1.
+    [switch]$SkipRepo,
+    # Land the current checkout on top of an existing repo layer without
+    # wiping node_modules, and skip bun install. Used by the ephemeral
+    # run layer.
+    [switch]$Overlay,
     # Empty means "match the host", so a host-vs-VM result comparison is
     # comparing the driver and not two different Node runtimes. Falls
     # back to a pinned LTS when the host has no node.
@@ -70,19 +79,24 @@ if (-not $vm -or $vm.State -ne 'Running') {
 }
 
 # ── Make sure the addon exists ─────────────────────────────────
+# Skipped entirely for a toolchain-only run: there is no project code to
+# build an addon for, and requiring one would stop a deps layer being
+# built on a machine with no repo checked out.
 $addon = Join-Path $repoRoot 'node\addon\ghostcom.node'
-if (-not $SkipAddonBuild) {
-    Write-Host 'Building the N-API addon on the host...'
-    Push-Location $repoRoot
-    try {
-        & bun run build:node
-        if ($LASTEXITCODE -ne 0) { throw "bun run build:node failed ($LASTEXITCODE)." }
-    } finally { Pop-Location }
+if (-not $SkipRepo) {
+    if (-not $SkipAddonBuild) {
+        Write-Host 'Building the N-API addon on the host...'
+        Push-Location $repoRoot
+        try {
+            & bun run build:node
+            if ($LASTEXITCODE -ne 0) { throw "bun run build:node failed ($LASTEXITCODE)." }
+        } finally { Pop-Location }
+    }
+    if (-not (Test-Path $addon)) {
+        throw "No addon at $addon. Run without -SkipAddonBuild, or run 'bun run build:node' at the repo root."
+    }
+    Write-Host ("  addon {0:N0} bytes" -f (Get-Item $addon).Length) -ForegroundColor Gray
 }
-if (-not (Test-Path $addon)) {
-    throw "No addon at $addon. Run without -SkipAddonBuild, or `bun run build:node` at the repo root."
-}
-Write-Host ("  addon {0:N0} bytes" -f (Get-Item $addon).Length) -ForegroundColor Gray
 
 # ── Stage the payload ──────────────────────────────────────────
 #
@@ -90,6 +104,9 @@ Write-Host ("  addon {0:N0} bytes" -f (Get-Item $addon).Length) -ForegroundColor
 # heavyweight directory appearing in the repo cannot silently balloon
 # the transfer.
 $staging = Join-Path $env:TEMP "ghostcom-provision-$PID"
+$zip     = Join-Path $env:TEMP "ghostcom-provision-$PID.zip"
+
+if (-not $SkipRepo) {
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 
@@ -127,11 +144,13 @@ Get-ChildItem (Join-Path $repoRoot 'scripts') -File |
     Where-Object { $_.Extension -in '.ts', '.ps1', '.js' } |
     ForEach-Object { Copy-Item $_.FullName (Join-Path $staging "scripts\$($_.Name)") -Force }
 
-$zip = Join-Path $env:TEMP "ghostcom-provision-$PID.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal
 $zipMb = (Get-Item $zip).Length / 1MB
 Write-Host ("  payload {0:N1} MB zipped" -f $zipMb) -ForegroundColor Gray
+} else {
+    Write-Host 'Toolchain-only run (-SkipRepo): no project payload staged.' -ForegroundColor Gray
+}
 
 # ── Ship it ────────────────────────────────────────────────────
 $cred = New-Object System.Management.Automation.PSCredential(
@@ -207,6 +226,7 @@ try {
     #     ERR_DLOPEN_FAILED: LoadLibrary failed: The specified module
     #     could not be found.
     # which names no missing DLL and reads like a corrupt .node file.
+    if (-not $SkipVcRedist) {
     Write-Host 'Ensuring the Visual C++ runtime is present in the guest...'
     $vcResult = Invoke-Command -Session $session -ScriptBlock {
         if (Test-Path 'C:\Windows\System32\vcruntime140.dll') { return 'already present' }
@@ -225,6 +245,7 @@ try {
     }
     Write-Host "  VC++ runtime: $vcResult" -ForegroundColor Gray
     if ("$vcResult" -like 'FAILED*') { throw "Could not install the VC++ runtime. $vcResult" }
+    }
 
     # ── Node.js ────────────────────────────────────────────────
     #
@@ -292,10 +313,21 @@ try {
         if ("$nodeResult" -like 'FAILED*') { throw "Could not install Node.js. $nodeResult" }
     }
 
+    if ($SkipRepo) {
+        Write-Host ''
+        Write-Host 'Toolchain installed. No repo copied (-SkipRepo).' -ForegroundColor Green
+        return
+    }
+
     Write-Host "Copying the repo payload to $guestRepo ..."
-    Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
-        param($d)
-        if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    Invoke-Command -Session $session -ArgumentList $guestRepo, [bool]$Overlay -ScriptBlock {
+        param($d, $overlay)
+        # -Overlay lands the current checkout on top of a cached `repo`
+        # image layer. Wiping the directory would take node_modules with
+        # it -- the single most expensive thing that layer exists to
+        # cache -- so overlay keeps the tree and lets Expand-Archive
+        # overwrite file by file.
+        if (-not $overlay -and (Test-Path $d)) { Remove-Item $d -Recurse -Force }
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
     Copy-Item -Path $zip -Destination 'C:\ghostcom-repo.zip' -ToSession $session -Force
@@ -305,6 +337,19 @@ try {
         Remove-Item 'C:\ghostcom-repo.zip' -Force
     }
     Write-Host '  Copied and expanded.' -ForegroundColor Gray
+
+    # In overlay mode node_modules came from the cached `repo` layer and
+    # the lockfile is unchanged (a lockfile change would have produced a
+    # different layer key), so there is nothing to install.
+    if ($Overlay) {
+        $haveModules = Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
+            param($d) Test-Path (Join-Path $d 'node_modules')
+        }
+        if (-not $haveModules) {
+            throw "-Overlay was used but $guestRepo\node_modules is missing. The repo layer is incomplete; rebuild it: .\scripts\build-vm-layer.ps1 -Layer repo -Force"
+        }
+        Write-Host '  node_modules present from the repo layer; skipping bun install.' -ForegroundColor Gray
+    } else {
 
     Write-Host 'Running bun install in the guest...'
     $inst = Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
@@ -337,6 +382,7 @@ try {
     if ($inst -is [string] -or $inst.ExitCode -ne 0) {
         $detail = if ($inst -is [string]) { $inst } else { $inst.Output }
         throw "bun install failed in the guest (exit $(if ($inst -is [string]) { 'n/a' } else { $inst.ExitCode })):`n$detail"
+    }
     }
 
     Write-Host 'Verifying the guest can load the addon...'

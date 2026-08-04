@@ -64,6 +64,10 @@ param(
     [switch]$SkipDeploy,
     [switch]$SkipProvision,
     [switch]$StopVMWhenDone,
+    # Docker-style: build a throwaway VM on a differencing disk off the
+    # sealed `repo` image layer, run, extract results, destroy it. No
+    # checkpoints, no state carried between runs, nothing to roll back.
+    [switch]$Ephemeral,
     [ValidateRange(5, 480)][int]$TimeoutMinutes = 90
 )
 
@@ -81,16 +85,58 @@ Write-Host '====================' -ForegroundColor Cyan
 Write-Host "  VM:   $VMName"
 Write-Host "  repo: $repoRoot"
 
+if ($Ephemeral) { $VMName = "GhostCOM-Run-$PID" }
+
 # ── Concurrency ────────────────────────────────────────────────
 Enter-GcomVmLock -VMName $VMName -Activity 'run-tests-in-vm'
 
-$vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
-if (-not $vm) {
-    throw "VM '$VMName' does not exist. Create it: .\scripts\new-test-vm.ps1"
-}
-
 $cred = New-Object System.Management.Automation.PSCredential(
     $AdminUser, (ConvertTo-SecureString $AdminPassword -AsPlainText -Force))
+
+$ephemeralDisk = $null
+
+if ($Ephemeral) {
+    # ── Ephemeral run layer ────────────────────────────────────
+    #
+    # A differencing disk off the sealed `repo` layer, thrown away when
+    # the run ends. This is the container model: the expensive layers
+    # (OS, toolchain, node_modules) are shared and read-only, and a run
+    # can only ever dirty its own top layer. No checkpoints to restore,
+    # no state to leak between runs, and a bugchecked guest costs
+    # nothing to discard.
+    . (Join-Path $PSScriptRoot 'vm-layers.ps1')
+
+    $repoSpec = Get-RepoSpec -RepoRoot $repoRoot
+    $repoKey  = Get-ContentKey (($repoSpec | ConvertTo-Json -Compress))
+    $repoLayer = Get-LayerPath -Layer 'repo' -Key $repoKey
+
+    if (-not (Test-LayerSealed $repoLayer)) {
+        throw @"
+No sealed repo layer for this dependency set ($repoKey).
+
+Build the layers first (cached; only re-runs when deps change):
+    .\scripts\build-vm-layer.ps1 -Layer all
+"@
+    }
+
+    $ephemeralDisk = Join-Path (Get-VmImageRoot) "run-$PID.avhdx"
+    Write-Host "ephemeral layer off $(Split-Path $repoLayer -Leaf)" -ForegroundColor Gray
+    New-DiffDisk -Parent $repoLayer -Path $ephemeralDisk | Out-Null
+
+    New-VM -Name $VMName -Generation 2 -MemoryStartupBytes 4GB `
+           -VHDPath $ephemeralDisk -SwitchName 'Default Switch' | Out-Null
+    Set-VM -Name $VMName -ProcessorCount 4 -AutomaticCheckpointsEnabled $false
+    Set-VMFirmware -VMName $VMName -EnableSecureBoot Off
+    Enable-VMIntegrationService -VMName $VMName -Name 'Guest Service Interface'
+    Set-GcomVmMarker -VMName $VMName
+    Start-VM -Name $VMName
+    Write-Host "  VM '$VMName' started." -ForegroundColor Green
+} else {
+    $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    if (-not $vm) {
+        throw "VM '$VMName' does not exist. Create it: .\scripts\new-test-vm.ps1"
+    }
+}
 
 function Wait-GuestReady {
     param([int]$Minutes = 10)
@@ -110,7 +156,9 @@ function Wait-GuestReady {
 # or a wedged driver from the previous run silently becomes this run's
 # starting condition, and the failures it produces get attributed to
 # whatever changed in the driver since.
-if (-not $NoRestore) {
+# An ephemeral run has nothing to roll back to and nothing worth
+# keeping: the disk itself is the rollback, and it is deleted at the end.
+if (-not $NoRestore -and -not $Ephemeral) {
     if (-not $RestoreTo) {
         $RestoreTo = if (Get-VMSnapshot -VMName $VMName -Name 'provisioned' -ErrorAction SilentlyContinue) {
             'provisioned'
@@ -175,7 +223,20 @@ $hasRepo = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $guest
     param($p) Test-Path (Join-Path $p 'package.json')
 }
 
-if (-not $SkipProvision -and -not $hasRepo) {
+if ($Ephemeral) {
+    # The repo layer carries the repo AND node_modules, but at the
+    # commit the layer was built from. Overlay the CURRENT fork's
+    # sources on top -- that is the whole point of the ephemeral layer,
+    # and it must not wipe the cached node_modules underneath.
+    Write-Host 'Overlaying the current checkout onto the repo layer...' -ForegroundColor Yellow
+    try {
+        & (Join-Path $PSScriptRoot 'provision-test-vm.ps1') `
+            -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword `
+            -Overlay -SkipBun -SkipNode -SkipVcRedist
+    } catch {
+        throw "overlay onto the repo layer failed: $_"
+    }
+} elseif (-not $SkipProvision -and -not $hasRepo) {
     Write-Host 'Guest has no repo -- provisioning...' -ForegroundColor Yellow
     # No $LASTEXITCODE check here, deliberately. These are PowerShell
     # scripts invoked in-process, so $LASTEXITCODE still holds whatever
@@ -344,7 +405,32 @@ if (Test-Path $resultsDir) {
     } finally { Pop-Location }
 }
 
-if ($StopVMWhenDone) {
+# ── Discard the ephemeral layer ────────────────────────────────
+#
+# Deliberately AFTER the copy-back and the report: destroying the disk
+# is what makes the run reproducible, but doing it before the results
+# are safely on the host would throw away the only thing worth keeping.
+if ($Ephemeral) {
+    Write-Host ''
+    Write-Host 'Discarding the ephemeral layer...' -ForegroundColor Yellow
+    $vmNow = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    if ($vmNow) {
+        if ($vmNow.State -ne 'Off') { Stop-VM -Name $VMName -TurnOff -Force -ErrorAction SilentlyContinue }
+        Get-VMSnapshot -VMName $VMName -ErrorAction SilentlyContinue | Remove-VMSnapshot -ErrorAction SilentlyContinue
+        Remove-VM -Name $VMName -Force -ErrorAction SilentlyContinue
+    }
+    if ($ephemeralDisk -and (Test-Path -LiteralPath $ephemeralDisk)) {
+        # Only ever delete a differencing disk. A mis-set parent must not
+        # be able to take a sealed layer -- or the base image -- with it.
+        $v = Get-VHD -Path $ephemeralDisk -ErrorAction SilentlyContinue
+        if ($v -and $v.VhdType -eq 'Differencing') {
+            Remove-Item -LiteralPath $ephemeralDisk -Force -ErrorAction SilentlyContinue
+            Write-Host "  removed $(Split-Path $ephemeralDisk -Leaf)" -ForegroundColor Gray
+        } else {
+            Write-Warning "Refusing to delete $ephemeralDisk -- it is not a differencing disk."
+        }
+    }
+} elseif ($StopVMWhenDone) {
     Write-Host "Stopping '$VMName'..." -ForegroundColor Yellow
     Stop-VM -Name $VMName -Force -ErrorAction SilentlyContinue
 }
