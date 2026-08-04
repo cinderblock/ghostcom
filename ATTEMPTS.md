@@ -1886,3 +1886,101 @@ COM numbers.**
 - Do not assume a cleanup that reports "69/69 removed" left the machine
   in a good state. Check what it freed against what still owns a
   `PortName`.
+
+---
+
+## 2026-08-03 — VM suite runs end to end; the bun installer kills itself with its own progress bar
+
+First successful full run of `scripts/run-tests-in-vm.ps1`. Every stage
+worked: rollback, provision, `provisioned` checkpoint, host build +
+test-sign, deploy with verification, suite in guest, results copied
+back, report regenerated on the host.
+
+### The one real blocker, and it was not networking
+
+Provisioning died with:
+
+```
+bun: FAILED: #=#=#
+Could not install bun in the guest. FAILED: #=#=#
+```
+
+`#=#=#` is curl's progress bar arriving as the *exception message*. The
+obvious read is "the guest has no internet". **It does.** Measured from
+inside the guest at the time: DNS resolved, and
+`Invoke-WebRequest https://bun.sh/install.ps1` returned **200**.
+
+The real cause is the remote runspace. `provision-test-vm.ps1` already
+knew half of this — its comment explains that piping the installer into
+`Invoke-Expression` dies with an empty exception, so it downloads the
+script and runs it as a file instead. That is necessary but **not
+sufficient**: the call was
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst 2>&1 | Out-Null
+```
+
+and `2>&1 |` still routes the child's output through the runspace, where
+the installer's progress writes break it. `Out-Null` does not help — the
+damage happens on the way into the pipeline, not at the end of it.
+
+**Fix: redirect every stream to a file inside the guest**, so nothing
+crosses the runspace boundary at all:
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst *> $log
+```
+
+Verified against the same guest: installer exit 0, bun 1.3.14 installed.
+
+Nearby, the VC++ redist install is **not** affected — `Start-Process
+-Wait -PassThru` runs in its own console, so its output never enters the
+runspace. The distinction is the transport, not the download.
+
+### Generalisation worth remembering
+
+Any native tool that draws a progress bar (curl, wget, msiexec UI,
+7-zip) is a hazard inside `Invoke-Command`. Redirect all streams to a
+file in the guest and read the file afterwards. Judge success by the
+artifact — "is bun.exe present" — not by parsing output that may never
+arrive intact.
+
+### $LASTEXITCODE after an in-process PowerShell script is meaningless
+
+Fixed in `deploy-to-vm.ps1` (call to `build-driver.ps1`), then
+immediately reintroduced twice in the new `run-tests-in-vm.ps1`. `&
+script.ps1` followed by `$LASTEXITCODE` reads whatever the last *native*
+command inside that script set — cargo, msbuild, signtool — not the
+script's outcome. It invents failures for successful runs.
+
+Two correct options: spawn a child `powershell.exe` and read the process
+exit code (what `compare-drivers.ps1` does), or let the exception
+propagate under `$ErrorActionPreference = 'Stop'` and drop the check.
+
+### Result of the run
+
+10 bun test files + hygiene. Three files failed:
+
+- `serialport-pkg.bun.test.ts` (2/4) — **expected**, tracked in ISSUES.md
+  as the Bun × serialport regression.
+- `throughput.test.ts` (1/5) — asserts absolute MB/s; the VM sits on the
+  threshold. `compare-drivers.ps1` already documents this as why it
+  takes best-of-N.
+- `enumeration.test.ts` (2/5) — **not yet triaged.** Genuinely unknown
+  whether this is VM-specific or real.
+
+The node suite skipped entirely: **no Node.js in the guest image**, so
+`serialport-pkg.node.test.mjs` never runs there. The host covers it; the
+VM currently does not.
+
+### The leak sweep works, and its "freed" line does not
+
+`sweepLeakedDevnodes()` fired in the guest and removed **66/66** phantom
+devnodes. Verified afterwards from inside the guest: 0 `GCOM\COMPORT`
+devnodes, 0 ComDB claims, 0 `PortName` owners — exactly the desired end
+state.
+
+But the summary printed `COM numbers freed: (none)` alongside those 66
+removals, which cannot both be true of a machine that ended with an
+empty ComDB. **The end state is right; the reporting is wrong.** Not yet
+diagnosed — do not trust that line as evidence of anything until it is.

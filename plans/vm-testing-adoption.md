@@ -154,27 +154,52 @@ Branch `vm-test-automation`, worktree
   changes there must be checked separately.
 - The sweep command runs clean and reports "Nothing leaked."
 
-### NOT yet verified — the honest gap
+### VERIFIED end to end (2026-08-03)
 
-**`run-tests-in-vm.ps1` has not been run end to end.** Its individual
-pieces are checked, but the full rollback → deploy → run → copy-back
-path has never executed.
-
-It was not run because the VM is currently **in use by another session**.
-Probed 2026-08-03: guest has 1 live `bun` process and 67 `GCOM\COMPORT`
-devnodes, i.e. the cpp-port worktree is mid-suite in there. Running
-against it would have corrupted their results, and a checkpoint rollback
-would have destroyed the run outright.
-
-Next session: confirm the VM is idle, then run
+`run-tests-in-vm.ps1` has now run the full path successfully:
 
 ```
-.\scripts\run-tests-in-vm.ps1
+rollback 'clean' -> provision -> checkpoint 'provisioned'
+  -> host build + test-sign -> deploy (driver RUNNING / device OK)
+  -> suite in guest (10 files + hygiene)
+  -> 12 result files copied back
+  -> report regenerated on host (55 test cases)
+  -> exit 1 (the SUITE's verdict, not a pipeline failure)
 ```
 
-Expect the first run to create the `provisioned` checkpoint. Watch for:
-copy-back finding `allure-results/`, the report regenerating on the host,
-and the exit code matching the suite verdict.
+The exit code reflecting the suite rather than the plumbing is the
+intended contract, and it held.
+
+Also verified: `sweepLeakedDevnodes()` fired **inside the guest** and
+removed 66/66 phantom devnodes. Guest afterwards: 0 devnodes, 0 ComDB
+claims, 0 `PortName` owners.
+
+Took two runs. The first failed at provisioning — see ATTEMPTS.md
+2026-08-03, "the bun installer kills itself with its own progress bar".
+Root cause was the remote runspace, **not** guest networking (DNS
+resolved and bun.sh returned 200 throughout). Fixed in `05b1cba`.
+
+Before starting, a safety checkpoint `pre-automation-2026-08-03` was
+taken of the guest as the peer session left it, because the default path
+restores `clean` and discards provisioning. That turned out to be the
+right call when run 1 failed mid-provision.
+
+### Test failures from that run — triage state
+
+- `serialport-pkg.bun.test.ts` (2/4) — **expected**, tracked in ISSUES.md.
+- `throughput.test.ts` (1/5) — absolute MB/s assertions; the VM sits on
+  the threshold. Known; `compare-drivers.ps1` takes best-of-N for this.
+- `enumeration.test.ts` (2/5) — **not triaged.** Unknown whether
+  VM-specific or real. This is the open question.
+
+### Known gaps in the VM path
+
+- **No Node.js in the guest image**, so the node suite skips entirely and
+  `serialport-pkg.node.test.mjs` never runs there. Host covers it; VM
+  does not. Add it to `build-vm-image.ps1` or `provision-test-vm.ps1`.
+- The sweep's `COM numbers freed:` line reported `(none)` alongside 66
+  removals on a guest that ended with an empty ComDB. End state correct,
+  reporting wrong, undiagnosed. Do not trust that line yet.
 
 ### Note on the guard's limits
 
@@ -291,11 +316,11 @@ and the sweep needs elevation a plain `bun run test` may not have. Set
 
 ## Open questions for the user
 
-1. End-to-end run of `run-tests-in-vm.ps1` is still outstanding, blocked
-   on the VM being busy. Run it when the cpp-port session is idle.
-2. Merge `vm-test-automation` to master before or after that run?
-   *Recommendation: after — the branch's value is that a run is
-   hands-off, and that claim is untested until it runs once.*
+1. **Merge `vm-test-automation` to master?** The blocking condition is
+   now satisfied — it runs hands-off, verified. The branch forks at
+   master's tip and fast-forwards cleanly. *Recommendation: merge.*
+2. **Triage `enumeration.test.ts` (2/5 failing in the VM).** Needs a
+   host-vs-VM comparison to tell environment from regression.
 3. `scripts/setup-test-vm.ps1` is now superseded by
    `build-vm-image.ps1` + `new-test-vm.ps1` (it hardcodes `C:\HyperV`,
    which does not exist on this host, and drives Windows Setup by hand).
