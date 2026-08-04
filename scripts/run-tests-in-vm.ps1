@@ -125,7 +125,36 @@ if (-not $NoRestore) {
         $snap = Get-VMSnapshot -VMName $VMName -Name $RestoreTo -ErrorAction SilentlyContinue
         if (-not $snap) { throw "Checkpoint '$RestoreTo' does not exist on '$VMName'." }
         Write-Host "Rolling back to checkpoint '$RestoreTo'..." -ForegroundColor Yellow
-        Restore-VMSnapshot -VMName $VMName -Name $RestoreTo -Confirm:$false
+
+        # Hyper-V refuses a restore while the VM is mid-transition, with
+        # the distinctly unhelpful "failed to change state / the
+        # operation cannot be performed while the object is in its
+        # current state". The usual cause is an AVHDX merge still
+        # running after a checkpoint was deleted -- it happens in the
+        # background, reports nothing, and can outlast the command that
+        # triggered it. Wait for the VM to settle, then retry.
+        $deadline = (Get-Date).AddMinutes(10)
+        $restored = $false
+        $lastErr = $null
+        while (-not $restored -and (Get-Date) -lt $deadline) {
+            $v = Get-VM -Name $VMName
+            if ($v.Status -ne 'Operating normally') {
+                Write-Host "  waiting for VM to settle (status: $($v.Status))..." -ForegroundColor DarkGray
+                Start-Sleep -Seconds 10
+                continue
+            }
+            try {
+                Restore-VMSnapshot -VMName $VMName -Name $RestoreTo -Confirm:$false -ErrorAction Stop
+                $restored = $true
+            } catch {
+                $lastErr = $_
+                Write-Host "  restore refused, retrying in 10s..." -ForegroundColor DarkGray
+                Start-Sleep -Seconds 10
+            }
+        }
+        if (-not $restored) {
+            throw "Could not restore checkpoint '$RestoreTo' within 10 minutes. Last error: $lastErr"
+        }
         Write-Host '  restored.' -ForegroundColor Green
     }
 }
@@ -201,7 +230,24 @@ try {
     # the VM path.
     $job = Invoke-Command -Session $session -AsJob -ArgumentList $guestRepo -ScriptBlock {
         param($repo)
+        # A remote scriptblock inherits the client's
+        # $ErrorActionPreference ('Stop' here), which turns any native
+        # stderr write into a terminating error carrying that text as
+        # its message. A test suite writes to stderr constantly -- bun's
+        # own progress, every failing assertion -- so under 'Stop' the
+        # run would die on its first diagnostic and report it as an
+        # infrastructure fault. The suite is judged by its exit code and
+        # its JUnit XML, never by stderr.
+        $ErrorActionPreference = 'Continue'
         Set-Location $repo
+        # Pick up anything installed since this guest last booted --
+        # notably Node.js, whose MSI edits the machine PATH. run-tests.ts
+        # decides whether to run the node half of the suite by probing
+        # `node --version`, and a stale PATH makes it skip silently while
+        # still exiting 0.
+        $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+                    [Environment]::GetEnvironmentVariable('Path', 'User') + ';' +
+                    (Join-Path $env:USERPROFILE '.bun\bin')
         $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
         if (-not (Test-Path $bun)) { $bun = 'bun' }
         $env:GCOM_SKIP_ALLURE_REPORT = '1'

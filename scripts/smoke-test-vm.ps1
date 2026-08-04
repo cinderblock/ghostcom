@@ -83,6 +83,11 @@ try {
 
     $result = Invoke-Command -Session $session -ArgumentList $guestExe -ScriptBlock {
         param($exe)
+        # Inherited from the client, which runs under 'Stop'. Every
+        # check below judges the CLI by what it printed; under 'Stop' a
+        # single stderr write would abort the whole set and lose the
+        # checks that had already passed.
+        $ErrorActionPreference = 'Continue'
         $checks = New-Object System.Collections.Generic.List[object]
         function Check($name, $ok, $detail) {
             $checks.Add([pscustomobject]@{ Check = $name; Pass = [bool]$ok; Detail = "$detail" })

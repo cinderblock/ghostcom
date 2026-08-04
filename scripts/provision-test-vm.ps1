@@ -47,6 +47,11 @@ param(
     [string]$AdminUser = 'gcom',
     [string]$AdminPassword = 'GhostCOM!23',
     [switch]$SkipBun,
+    [switch]$SkipNode,
+    # Empty means "match the host", so a host-vs-VM result comparison is
+    # comparing the driver and not two different Node runtimes. Falls
+    # back to a pinned LTS when the host has no node.
+    [string]$NodeVersion = '',
     [switch]$SkipAddonBuild
 )
 
@@ -147,26 +152,39 @@ try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             $ErrorActionPreference = 'Stop'
             try {
-                # Download to a file and run it as a script, rather than
-                # piping into Invoke-Expression. The installer writes a
-                # curl-style progress bar straight to the host, which a
-                # remote runspace cannot service.
+                # Download to a file and run it as a script rather than
+                # piping into Invoke-Expression, so the installer's
+                # progress writes are not being marshalled live.
                 #
-                # Running it as a script file is necessary but NOT
-                # sufficient: `2>&1 | Out-Null` still routes the child's
-                # output through the runspace, and the progress writes
-                # break it there. The observed failure was the exception
-                # message coming back as literal curl progress --
-                # "FAILED: #=#=#" -- with the install having done
-                # nothing. Redirect EVERY stream (*>) to a file inside
-                # the guest so nothing crosses the runspace boundary at
-                # all. Verified: same installer, same guest, exit 0 and
-                # bun 1.3.14 present.
+                # The failure this cost two runs to find: bun's installer
+                # writes its curl progress bar to STDERR, and under
+                # $ErrorActionPreference = 'Stop' PowerShell promotes a
+                # native command's stderr into a *terminating*
+                # NativeCommandError whose message is that stderr text.
+                # So the exception came back as literal "#=#=#" with the
+                # install having done nothing, which reads exactly like a
+                # network fault and is not one -- DNS resolved and
+                # bun.sh returned 200 throughout.
+                #
+                # Redirecting streams (*> or 2>&1 | Out-Null) does NOT
+                # help: the error is raised on the write, before any
+                # redirection matters. The preference has to be relaxed
+                # across the call. Same family as the note in
+                # compare-drivers.ps1's Invoke-Native: judge a native
+                # command by its exit code, never by whether it wrote to
+                # stderr.
                 $inst = Join-Path $env:TEMP 'bun-install.ps1'
                 $log  = Join-Path $env:TEMP 'bun-install.log'
                 Invoke-WebRequest -Uri 'https://bun.sh/install.ps1' -UseBasicParsing -OutFile $inst
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst *> $log
-                $rc = $LASTEXITCODE
+
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst *> $log
+                    $rc = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
                 Remove-Item $inst -Force -ErrorAction SilentlyContinue
                 if (Test-Path $bunExe) { return "installed ($(& $bunExe --version))" }
                 # Only the tail, and only on failure: the log is mostly
@@ -208,6 +226,72 @@ try {
     Write-Host "  VC++ runtime: $vcResult" -ForegroundColor Gray
     if ("$vcResult" -like 'FAILED*') { throw "Could not install the VC++ runtime. $vcResult" }
 
+    # ── Node.js ────────────────────────────────────────────────
+    #
+    # Without this the node half of the suite skips silently:
+    # run-tests.ts probes `node --version`, gets nothing, prints
+    # "node suite skipped" and moves on with exit 0. The VM therefore
+    # covered strictly less than the host while looking like a full run,
+    # and serialport-pkg.node.test.mjs -- the real-world coverage for the
+    # `serialport` npm package -- never executed there at all.
+    if (-not $SkipNode) {
+        if (-not $NodeVersion) {
+            # Match the host, so a host-vs-VM comparison isolates the
+            # driver rather than also varying the runtime.
+            #
+            # Probe with Get-Command, not `& node --version 2>$null`: a
+            # missing command raises CommandNotFoundException, which is a
+            # PowerShell terminating error under ErrorActionPreference =
+            # 'Stop'. `2>$null` redirects a process's stderr and cannot
+            # suppress it, so the "is node here" check would itself throw
+            # on exactly the machines where the answer is no.
+            $hostNode = $null
+            $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+            if ($nodeCmd) { $hostNode = (& $nodeCmd.Source --version) }
+            $NodeVersion = if ($hostNode -match '^v(\d+\.\d+\.\d+)$') { $Matches[1] } else { '22.20.0' }
+        }
+        Write-Host "Ensuring Node.js v$NodeVersion is present in the guest..."
+        $nodeResult = Invoke-Command -Session $session -ArgumentList $NodeVersion -ScriptBlock {
+            param($ver)
+            # Same reasoning as the host-side probe: Get-Command, not a
+            # bare invocation, or the absence we are testing for throws.
+            $probe = {
+                $c = Get-Command node -ErrorAction SilentlyContinue
+                if ($c) { & $c.Source --version } else { $null }
+            }
+            $existing = & $probe
+            if ($existing) { return "already present ($existing)" }
+            # Progress bars are the hazard here, not the download -- see
+            # the bun installer trap in ATTEMPTS.md. Invoke-WebRequest
+            # writes Write-Progress, which a remote runspace services
+            # badly and which also makes the transfer dramatically
+            # slower. Silencing it is both the fix and the optimisation.
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $msi = Join-Path $env:TEMP "node-v$ver-x64.msi"
+            try {
+                Invoke-WebRequest -Uri "https://nodejs.org/dist/v$ver/node-v$ver-x64.msi" `
+                                  -UseBasicParsing -OutFile $msi -ErrorAction Stop
+            } catch {
+                return "FAILED: download of node v$ver failed: $($_.Exception.Message)"
+            }
+            # msiexec via Start-Process: its own console, so nothing
+            # crosses the runspace.
+            $p = Start-Process 'msiexec.exe' -ArgumentList '/i', "`"$msi`"", '/quiet', '/norestart' -Wait -PassThru
+            Remove-Item $msi -Force -ErrorAction SilentlyContinue
+            # The MSI updates the machine PATH, which this already-running
+            # session cannot see. Refresh it before probing, or a perfectly
+            # good install reads as a failure.
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+                        [Environment]::GetEnvironmentVariable('Path', 'User')
+            $v = & $probe
+            if ($v) { return "installed ($v, msiexec exit $($p.ExitCode))" }
+            return "FAILED: msiexec exit $($p.ExitCode) but node is still not on PATH"
+        }
+        Write-Host "  Node.js: $nodeResult" -ForegroundColor Gray
+        if ("$nodeResult" -like 'FAILED*') { throw "Could not install Node.js. $nodeResult" }
+    }
+
     Write-Host "Copying the repo payload to $guestRepo ..."
     Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
         param($d)
@@ -225,6 +309,16 @@ try {
     Write-Host 'Running bun install in the guest...'
     $inst = Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
         param($d)
+        # A remote scriptblock inherits the CLIENT's
+        # $ErrorActionPreference, and this script runs under 'Stop'.
+        # Under 'Stop', anything a native command writes to stderr
+        # becomes a terminating error whose message is that stderr text
+        # -- and `bun install` reports perfectly normal progress there,
+        # so a successful install died with "Saved lockfile" as the
+        # error. `2>&1` does not save you: the records still surface as
+        # errors. Judge bun by its exit code, which is what the caller
+        # checks.
+        $ErrorActionPreference = 'Continue'
         # bun lands in %USERPROFILE%\.bun\bin and the PATH change does
         # not reach this already-running session.
         $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
@@ -248,6 +342,10 @@ try {
     Write-Host 'Verifying the guest can load the addon...'
     $probe = Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
         param($d)
+        # Same inherited-'Stop' hazard as the bun install above: this is
+        # judged by whether the probe printed its exports, not by
+        # whether bun wrote anything to stderr.
+        $ErrorActionPreference = 'Continue'
         $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
         Set-Location $d
         # Written to a file rather than passed with -e: PowerShell strips

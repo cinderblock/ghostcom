@@ -172,6 +172,14 @@ function Invoke-Suite {
     try {
         Invoke-Command -Session $session -ArgumentList $Tests, $Repeat -ScriptBlock {
             param($files, $repeat)
+            # This scriptblock inherits the client's
+            # $ErrorActionPreference. Under 'Stop', a native command's
+            # stderr becomes a terminating error carrying that text --
+            # and `bun test` writes progress and every failure to
+            # stderr, so the comparison would abort on the first failing
+            # assertion and report it as an infrastructure fault rather
+            # than as the regression it is looking for.
+            $ErrorActionPreference = 'Continue'
             $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
             Set-Location C:\ghostcom-repo
             $results = @()

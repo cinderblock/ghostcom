@@ -238,6 +238,11 @@ try {
     Write-Host 'Installing driver in the guest...' -ForegroundColor Green
     $install = Invoke-Command -Session $session -ScriptBlock {
         param($d)
+        # Inherited 'Stop' would turn any stderr write from the guest
+        # installer -- pnputil and devcon both use it for ordinary
+        # notices -- into a terminating error, failing an install that
+        # actually succeeded. The exit code below is the verdict.
+        $ErrorActionPreference = 'Continue'
         Set-Location $d
         # Guest may not have a relaxed execution policy for file-based
         # scripts; -ExecutionPolicy Bypass on a child process is the
@@ -255,6 +260,10 @@ try {
     # ── Verify ─────────────────────────────────────────────────
     Write-Host 'Verifying in the guest...' -ForegroundColor Green
     $verify = Invoke-Command -Session $session -ScriptBlock {
+        # sc.exe returns non-zero and writes to stderr when the service
+        # is absent -- which is a result this check needs to REPORT, not
+        # a reason to abort before reporting it.
+        $ErrorActionPreference = 'Continue'
         $svc = (& sc.exe query GhostCOM 2>&1 | Out-String).Trim()
         $dev = Get-PnpDevice -ErrorAction SilentlyContinue |
                Where-Object { $_.FriendlyName -match 'GhostCOM' } |

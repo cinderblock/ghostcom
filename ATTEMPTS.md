@@ -1984,3 +1984,98 @@ But the summary printed `COM numbers freed: (none)` alongside those 66
 removals, which cannot both be true of a machine that ended with an
 empty ComDB. **The end state is right; the reporting is wrong.** Not yet
 diagnosed — do not trust that line as evidence of anything until it is.
+
+---
+
+## 2026-08-03 — `$ErrorActionPreference='Stop'` turns a native command's stderr into a fatal error
+
+The single highest-value gotcha found while automating the VM path. It
+produced three different, entirely misleading failures before the shape
+was clear.
+
+### The rule
+
+Under `$ErrorActionPreference = 'Stop'`, **anything a native command
+writes to stderr becomes a terminating error whose message is that
+stderr text** — even when the command exits 0.
+
+Proved in the guest with a command that cannot fail:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+& cmd.exe /c "echo progress-to-stderr 1>&2 & exit 0" *> $log
+#  -> THREW: progress-to-stderr
+
+$ErrorActionPreference = 'Continue'
+& cmd.exe /c "echo progress-to-stderr 1>&2 & exit 0" *> $log
+#  -> no throw (rc=0)
+```
+
+Note the exit code is **0** in both cases. Nothing failed. The write
+itself is the error.
+
+### Why it is so hard to recognise
+
+The exception message is the tool's own stderr, so it never looks like a
+PowerShell problem. Observed messages, all from healthy commands:
+
+| Command | Exception message | Looks like |
+|---|---|---|
+| bun's `install.ps1` (curl inside) | `#=#=#` | a broken download / no network |
+| `bun install` | `Saved lockfile` | nonsense |
+| `bun test` | a failing assertion | an infrastructure fault, not a test result |
+
+The bun one cost two full runs, because "FAILED: #=#=#" reads exactly
+like a dead network. It was not: DNS resolved and `https://bun.sh` returned
+**200** throughout.
+
+### What does NOT fix it
+
+- `2>$null` — redirects a *process's* stderr; cannot suppress a
+  PowerShell `CommandNotFoundException` or a `NativeCommandError`.
+- `2>&1 | Out-Null` — the records still surface as errors on the way in.
+- `*> $log` — **the error is raised on the write, before redirection
+  matters.** This was tried and shipped as a "fix" that fixed nothing;
+  the next run failed identically.
+
+### What does
+
+Relax the preference across the native call and judge the command by its
+**exit code or its artifact**:
+
+```powershell
+$prev = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try   { & native.exe args *> $log; $rc = $LASTEXITCODE }
+finally { $ErrorActionPreference = $prev }
+```
+
+`compare-drivers.ps1`'s `Invoke-Native` already carried the right
+principle — *judge native commands by exit code, not stderr* — it just
+had not been applied anywhere else.
+
+### Remote scriptblocks inherit the client's preference
+
+This is what spread it. `Invoke-Command -Session` scriptblocks inherit
+the **caller's** `$ErrorActionPreference`, so every one of these scripts
+propagated `Stop` into the guest. Five sites needed hardening:
+`provision-test-vm.ps1` (bun install, addon probe),
+`run-tests-in-vm.ps1` (the suite itself — a test suite writes to stderr
+constantly, so it would have died on its first diagnostic),
+`compare-drivers.ps1` (`bun test`), `smoke-test-vm.ps1` (the Go CLI
+checks), `deploy-to-vm.ps1` (guest installer + `sc.exe query`, which
+writes to stderr precisely when the service is absent — the case the
+check exists to report).
+
+### A related trap in the same family
+
+`& node --version 2>$null` to test whether node exists raises
+`CommandNotFoundException` under `Stop` — so the probe throws on exactly
+the machines where the answer is "no". Use `Get-Command node
+-ErrorAction SilentlyContinue` instead.
+
+### Do not
+
+- Do not use a bare native invocation to test for a command's presence.
+- Do not add a stream redirect and assume a stderr-related failure is
+  fixed. Verify by running the thing, not by reading the diff.
