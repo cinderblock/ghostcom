@@ -251,8 +251,45 @@ try {
         $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
         if (-not (Test-Path $bun)) { $bun = 'bun' }
         $env:GCOM_SKIP_ALLURE_REPORT = '1'
-        $out = & $bun run scripts/run-tests.ts 2>&1 | Out-String
-        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+
+        # Start-Process -Wait, NOT `& $bun ... | Out-String`.
+        #
+        # A PowerShell pipeline stays open until every handle to the
+        # write end of the pipe closes -- including handles inherited by
+        # GRANDCHILDREN. run-tests.ts times a hung test file out and
+        # moves on, but the orphaned bun process survives holding that
+        # handle, so the pipeline never closes and the whole remote
+        # command hangs forever even though the suite finished. Measured
+        # three times: the suite completed every file and wrote its
+        # summary, then sat for 20-40 minutes behind two orphans.
+        #
+        # Start-Process -Wait waits on process exit instead, which
+        # orphans cannot extend, and file redirection happens at the OS
+        # level rather than through a pipeline we have to drain.
+        $log    = Join-Path $env:TEMP 'gcom-suite-out.log'
+        $errLog = Join-Path $env:TEMP 'gcom-suite-err.log'
+        $p = Start-Process -FilePath $bun `
+                           -ArgumentList 'run', 'scripts/run-tests.ts' `
+                           -WorkingDirectory $repo `
+                           -RedirectStandardOutput $log `
+                           -RedirectStandardError $errLog `
+                           -NoNewWindow -Wait -PassThru
+        $rc = $p.ExitCode
+
+        # Reap anything the suite left behind. An orphan holds companion
+        # handles open and wedges the NEXT run's first test file, which
+        # is the single most common cause of an apparent hang here.
+        # taskkill /T /F rather than Stop-Process: a process wedged in a
+        # kernel wait ignores Stop-Process without reporting failure.
+        foreach ($proc in @(Get-CimInstance Win32_Process -Filter "Name='bun.exe'" -ErrorAction SilentlyContinue)) {
+            & taskkill.exe /PID $proc.ProcessId /T /F *> $null
+        }
+
+        $out = ''
+        foreach ($f in @($log, $errLog)) {
+            if (Test-Path $f) { $out += (Get-Content $f -Raw -ErrorAction SilentlyContinue) }
+        }
+        [pscustomobject]@{ ExitCode = $rc; Output = $out }
     }
 
     if (-not (Wait-Job $job -Timeout ($TimeoutMinutes * 60))) {
