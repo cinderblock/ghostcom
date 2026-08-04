@@ -120,13 +120,19 @@ impl SignalWatcher {
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
 
-        // Cancel any blocked wait_signal_change_blocking so the thread
-        // unblocks immediately. Without this the thread would block
-        // until the next signal change (possibly never).
-        Backend::cancel_pending_io(self.handle);
-
+        /* Cancel any blocked wait_signal_change_blocking so the thread
+         * unblocks immediately. Without this the thread would block
+         * until the next signal change (possibly never).
+         *
+         * Cancel REPEATEDLY, not once. A single cancel closes the case
+         * where the wait is already pending, which is what ISSUES.md's
+         * "Signal watcher thread hangs on shutdown" fixed — but not the
+         * race where the cancel lands just before the thread issues its
+         * next wait. That wait then pends forever and the join below
+         * deadlocks the JS thread. Same shape as the stream reader; see
+         * cancel_and_join. */
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::platform::cancel_and_join(self.handle, thread, "signal watcher thread");
         }
     }
 

@@ -223,20 +223,26 @@ impl PortStreamNative {
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
 
-        // Cancel pending I/O so the read thread unblocks.
-        Backend::cancel_pending_io(self.handle);
-
-        // Join the read thread.
+        /* Cancel REPEATEDLY until the reader exits, not once.
+         *
+         * A single cancel here can land in the window between the
+         * reader's shutdown check and the read it then issues, cancel
+         * nothing, and leave that read pending forever with no one to
+         * cancel it — which deadlocks the join below on the JS thread
+         * and wedges the entire process. See cancel_and_join. */
         if let Some(thread) = self.read_thread.take() {
-            let _ = thread.join();
+            crate::platform::cancel_and_join(self.handle, thread, "stream read thread");
         }
 
         /* Dropping the sender ends the writer thread's recv() loop.
          * Join before aborting tsfns so any in-flight write settles its
-         * callback first. */
+         * callback first.
+         *
+         * The writer has the same exposure: recv() drains jobs already
+         * queued, so a write can be issued after the cancel above. */
         self.write_tx.take();
         if let Some(thread) = self.write_thread.take() {
-            let _ = thread.join();
+            crate::platform::cancel_and_join(self.handle, thread, "stream write thread");
         }
 
         // Abort the tsfn references so the process can exit.

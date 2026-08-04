@@ -228,3 +228,74 @@ pub trait PortBackend {
         data: &[u8],
     ) -> napi::Result<usize>;
 }
+
+/// Stop a worker thread that may be blocked in a cancellable wait,
+/// re-issuing the cancel until the thread actually exits.
+///
+/// ## The race this exists to close
+///
+/// Every worker here has the shape:
+///
+/// ```ignore
+/// loop {
+///     if shutdown.load(Acquire) { break; }   // (A)
+///     Backend::read_blocking(...)            // (B)
+/// }
+/// ```
+///
+/// and teardown used to be:
+///
+/// ```ignore
+/// shutdown.store(true, Release);
+/// Backend::cancel_pending_io(handle);        // one shot
+/// thread.join();                             // forever
+/// ```
+///
+/// `CancelIoEx` only cancels I/O that is *already pending*. If the worker
+/// evaluates (A) as false and is then preempted, the cancel lands with
+/// nothing pending and does nothing; the worker resumes, issues (B), and
+/// that operation pends with no one left to cancel it. If the peer never
+/// writes — the normal case at teardown — the wait is infinite and
+/// `join()` blocks the JS thread forever. The event loop is gone at that
+/// point, so no test timeout, no reporter flush, no process exit: the
+/// whole run wedges at 0% CPU.
+///
+/// Measured on a virtual COM port: ~1 run in 7 of `compat.test.ts`, in
+/// the `afterEach` following the test that deliberately leaves a pending
+/// overlapped read. Adding tracing to the teardown made it disappear,
+/// which is the signature of exactly this kind of narrow window.
+///
+/// ## Why retrying is sufficient
+///
+/// The worker re-checks the flag before *every* operation, so once the
+/// flag is set it can issue at most one more I/O. Re-issuing the cancel
+/// until the thread is observed finished is therefore guaranteed to
+/// catch that last operation, whenever it lands.
+///
+/// The bound is a diagnostic, not a correctness device: exceeding it
+/// means the I/O was not cancellable at all, which is a different bug.
+/// We fall through to `join()` so the failure stays visible rather than
+/// being silently converted into a leaked thread.
+pub fn cancel_and_join<T>(
+    handle: <Backend as PortBackend>::Handle,
+    thread: std::thread::JoinHandle<T>,
+    what: &str,
+) {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(2);
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    let start = std::time::Instant::now();
+    while !thread.is_finished() {
+        Backend::cancel_pending_io(handle);
+        if start.elapsed() > LIMIT {
+            eprintln!(
+                "ghostcom: {what} did not exit within {:?} of repeated cancellation; \
+                 joining anyway (its I/O may not be cancellable)",
+                LIMIT
+            );
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    let _ = thread.join();
+}

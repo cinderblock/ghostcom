@@ -2341,3 +2341,99 @@ driver, exactly as ISSUES.md claims.
 
 Afterwards: ephemeral disk gone, all three parents still read-only, host
 ComDB unchanged at 3,4,5,8 with zero GhostCOM devnodes.
+
+---
+
+## 2026-08-04 — The intermittent test hang: a one-shot CancelIoEx that can cancel nothing
+
+Root cause of "a test file wedges at 0% CPU and never exits", filed in
+`b6c9807` and open since. **Fixed.**
+
+### What it actually was
+
+Every worker thread in the addon has this shape:
+
+```rust
+loop {
+    if shutdown.load(Acquire) { break; }   // (A)
+    Backend::read_blocking(...)            // (B)
+}
+```
+
+and teardown was:
+
+```rust
+shutdown.store(true, Release);
+Backend::cancel_pending_io(handle);        // one shot
+thread.join();                             // forever
+```
+
+`CancelIoEx` cancels only I/O that is **already pending**. If the worker
+evaluates (A) as false and is then preempted, the cancel lands with
+nothing pending, does nothing, and the worker resumes and issues (B) —
+which pends with nobody left to cancel it. At teardown the peer never
+writes again, so the wait is infinite and `join()` blocks **the JS
+thread**. The event loop is gone at that point: no test timeout, no
+reporter flush, no process exit. 0% CPU, unkillable by `Stop-Process`
+because the thread is in a kernel wait.
+
+The same one-shot pattern existed in all three workers: the stream
+reader, the stream writer, and the signal watcher. `ISSUES.md`'s
+"Signal watcher thread hangs on shutdown" fixed the *always* case for
+that one by adding the cancel; it did not close the race.
+
+### How it was found
+
+Everything cheap was wrong first, so the order matters:
+
+1. **Reproduced** rather than reasoned: looping `compat.test.ts` in a
+   VM hung on iteration 7 of 12.
+2. The captured output was **only the bun banner**, which read as "hangs
+   before any test". That was wrong — bun buffers stdout when
+   redirected, so a killed process loses everything unflushed. The
+   `GcomPorts` field showing a live COM1 was the clue that setup *had*
+   run.
+3. `\.\GCOMControl`, `\.\COM1` and `\.\GCOM1` all opened fine from a
+   fresh process in 1-200ms, which **ruled out a wedged driver**.
+4. 200 iterations of the addon lifecycle (create/open/stream/signals/
+   teardown) with no COM handle: **no hang**. Not the addon alone.
+5. Each test run individually, 6× each: **no hang**. Needs the sequence.
+6. Instrumenting the hook boundaries with `appendFileSync` (guaranteed
+   flush, unlike console output) caught it:
+
+   ```
+   TEST ENTER: PurgeComm RXABORT: cancels a pending overlapped read
+   afterEach ENTER          <-- never exits
+   ```
+
+7. Adding *more* tracing inside `afterEach` made it disappear over 15
+   runs. A bug that vanishes when you add microdelays to the teardown
+   path is a narrow race in that path, which pointed straight at the
+   cancel/join window.
+
+### The fix
+
+`platform::cancel_and_join()` — re-issue the cancel until the thread is
+observed finished, rather than once. Sufficient because the worker
+re-checks the flag before every operation, so once the flag is set it
+can issue **at most one more** I/O; retrying is guaranteed to catch it
+whenever it lands. Bounded at 10s purely as a diagnostic: exceeding it
+means the I/O was never cancellable, which is a different bug, and we
+fall through to `join()` so that stays visible.
+
+Applied to all three workers.
+
+### Verified
+
+25 consecutive runs of `compat.test.ts` clean, against a prior rate of
+roughly 1 hang in 7. At that rate 25 clean runs is ~2% likely by chance.
+
+### Do not
+
+- Do not conclude "hangs before any test" from redirected bun output. It
+  buffers; a killed process loses the tail. Log to a file with
+  `appendFileSync` if the process may not survive.
+- Do not treat a single `CancelIoEx` as sufficient to stop a worker that
+  loops. It closes the "already pending" case only.
+- Do not add a forced `process.exit(0)` to make a hang go away. It hides
+  exactly this, and it hard-codes success — see the 2026-08-02 entry.
