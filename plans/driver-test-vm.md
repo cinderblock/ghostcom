@@ -1,7 +1,13 @@
 # Driver test VM: reproducible Hyper-V rig
 
-**Status:** Scripts written and parse-verified; golden image build in
-progress. Not yet booted or validated end to end.
+**Status:** Built and in use. The golden image
+(`ghostcom-base-10.0.26100.1742.1742.vhdx`) exists on this host and
+`GhostCOM-Test` runs as a differencing child of it.
+
+Adopted onto master via the `vm-test-automation` branch on 2026-08-03,
+which added the pieces this rig was missing: `run-tests-in-vm.ps1`, the
+checkpoint/restore lifecycle, result copy-back, exit codes, and a
+single-VM concurrency guard. See `plans/vm-testing-adoption.md`.
 
 ## Goal
 
@@ -244,19 +250,15 @@ caused by the migration**.
 - Do not assume `S:` / `P:` exist. They are this host's mapped shares;
   pass `-IsoPath` explicitly on any other machine.
 
-## Known-stale, needs rework
+## Resolved: the deploy-to-vm.ps1 rework
 
-`scripts/deploy-to-vm.ps1` predates the monorepo restructure and does
-not currently work:
+This section used to list five defects in `scripts/deploy-to-vm.ps1`
+(wrong build path, `ghostcom.dll`→`.sys` copy, hardcoded toolchain
+paths, `Get-Credential` prompt, manual `devcon install` epilogue). **All
+five are fixed** — the rework is recorded in this file's own progress
+log, and `Get-Credential` appears nowhere in `scripts/` any more. The
+list was left standing after the work landed and misled a later reading
+of the repo into thinking the deploy path was broken.
 
-- Builds into `driver\windows\x64\Release`; the build actually emits to
-  `driver\windows\build\x64\Release`.
-- Copies `ghostcom.dll` to `ghostcom.sys`; the project now sets
-  `TargetExt` to `.sys` directly, so no such DLL exists.
-- Hardcodes absolute MSBuild / signtool / Inf2Cat paths instead of
-  discovering them the way `build-driver.ps1` does.
-- Prompts interactively with `Get-Credential`; the new image has a known
-  baked-in account, so it should not prompt.
-- Ends by printing manual instructions to run `devcon install` inside the
-  guest, which contradicts `.claude/CLAUDE.md`'s pnputil guidance and
-  leaves the deploy half-manual.
+Kept as a marker rather than deleted, because "the plan says it's
+broken, the code says it isn't" cost real time to re-derive.

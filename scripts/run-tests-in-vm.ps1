@@ -1,0 +1,260 @@
+#Requires -RunAsAdministrator
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Run the full GhostCOM test suite inside the test VM and bring the
+    results back to the host.
+
+.DESCRIPTION
+    The end-to-end entry point. One command, no human in the loop:
+
+        .\scripts\run-tests-in-vm.ps1
+
+    What it does, in order:
+
+      1. Takes the machine-wide VM lock (see vm-guard.ps1) so two runs
+         cannot share the host.
+      2. Rolls the VM back to a known state, so a driver that bugchecked
+         or wedged the guest last time cannot poison this run.
+      3. Deploys the freshly built, test-signed driver.
+      4. Runs scripts/run-tests.ts IN THE GUEST.
+      5. Copies allure-results/ back and regenerates the report on the
+         host.
+      6. Exits with the guest suite's exit code.
+
+    Why it runs run-tests.ts rather than `bun test` per file: that script
+    is where all the hard-won logic lives -- it judges results from the
+    JUnit XML instead of trusting bun's exit code (which has reported 0
+    after writing no XML at all), spares pre-existing ports from cleanup,
+    kills orphaned bun processes between files, and drops crash
+    breadcrumbs. compare-drivers.ps1 scrapes "N pass / N fail" off stdout
+    and throws all of that away; this does not.
+
+.PARAMETER RestoreTo
+    Checkpoint to roll back to before the run. Defaults to 'provisioned'
+    if it exists, else 'clean'.
+
+    Two checkpoints, because they cost very different amounts:
+      clean       - post-OOBE, nothing installed. Restoring means a full
+                    re-provision (bun + VC++ redist + repo), minutes.
+      provisioned - bun and the repo present, no driver installed. This
+                    is the correct per-run baseline: the driver is the
+                    thing under test, so it is the only thing that must
+                    be fresh.
+
+    The 'provisioned' checkpoint is created automatically the first time
+    this script provisions a guest.
+
+.PARAMETER NoRestore
+    Skip the rollback and test against the guest as it stands. Useful
+    when iterating on a single failure; NOT safe for a result you intend
+    to trust.
+
+.EXAMPLE
+    .\scripts\run-tests-in-vm.ps1
+    .\scripts\run-tests-in-vm.ps1 -NoRestore -SkipDeploy
+#>
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [string]$VMName = 'GhostCOM-Test',
+    [string]$AdminUser = 'gcom',
+    [string]$AdminPassword = 'GhostCOM!23',
+    [string]$RestoreTo,
+    [switch]$NoRestore,
+    [switch]$SkipDeploy,
+    [switch]$SkipProvision,
+    [switch]$StopVMWhenDone,
+    [ValidateRange(5, 480)][int]$TimeoutMinutes = 90
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+. (Join-Path $PSScriptRoot 'vm-guard.ps1')
+
+$repoRoot   = Split-Path -Parent $PSScriptRoot
+$resultsDir = Join-Path $repoRoot 'allure-results'
+$guestRepo  = 'C:\ghostcom-repo'
+
+Write-Host 'GhostCOM suite in VM' -ForegroundColor Cyan
+Write-Host '====================' -ForegroundColor Cyan
+Write-Host "  VM:   $VMName"
+Write-Host "  repo: $repoRoot"
+
+# ── Concurrency ────────────────────────────────────────────────
+Enter-GcomVmLock -VMName $VMName -Activity 'run-tests-in-vm'
+
+$vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+if (-not $vm) {
+    throw "VM '$VMName' does not exist. Create it: .\scripts\new-test-vm.ps1"
+}
+
+$cred = New-Object System.Management.Automation.PSCredential(
+    $AdminUser, (ConvertTo-SecureString $AdminPassword -AsPlainText -Force))
+
+function Wait-GuestReady {
+    param([int]$Minutes = 10)
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-Command -VMName $VMName -Credential $cred -ScriptBlock { 1 } -ErrorAction Stop | Out-Null
+            return $true
+        } catch { Start-Sleep -Seconds 5 }
+    }
+    return $false
+}
+
+# ── Roll back to a known state ─────────────────────────────────
+#
+# This is the step that makes a run trustworthy. Without it, a bugcheck
+# or a wedged driver from the previous run silently becomes this run's
+# starting condition, and the failures it produces get attributed to
+# whatever changed in the driver since.
+if (-not $NoRestore) {
+    if (-not $RestoreTo) {
+        $RestoreTo = if (Get-VMSnapshot -VMName $VMName -Name 'provisioned' -ErrorAction SilentlyContinue) {
+            'provisioned'
+        } elseif (Get-VMSnapshot -VMName $VMName -Name 'clean' -ErrorAction SilentlyContinue) {
+            'clean'
+        } else { $null }
+    }
+
+    if (-not $RestoreTo) {
+        Write-Warning "No 'provisioned' or 'clean' checkpoint on '$VMName' -- running without rollback. Results are not guaranteed clean."
+    } else {
+        $snap = Get-VMSnapshot -VMName $VMName -Name $RestoreTo -ErrorAction SilentlyContinue
+        if (-not $snap) { throw "Checkpoint '$RestoreTo' does not exist on '$VMName'." }
+        Write-Host "Rolling back to checkpoint '$RestoreTo'..." -ForegroundColor Yellow
+        Restore-VMSnapshot -VMName $VMName -Name $RestoreTo -Confirm:$false
+        Write-Host '  restored.' -ForegroundColor Green
+    }
+}
+
+if ((Get-VM -Name $VMName).State -ne 'Running') {
+    Write-Host 'Starting VM...'
+    Start-VM -Name $VMName
+}
+
+Write-Host 'Waiting for PowerShell Direct...' -ForegroundColor Yellow
+if (-not (Wait-GuestReady -Minutes 10)) {
+    throw "Guest '$VMName' never became reachable over PowerShell Direct. Console: vmconnect localhost '$VMName'"
+}
+Write-Host '  guest reachable.' -ForegroundColor Green
+
+# ── Provision (once) ───────────────────────────────────────────
+$hasRepo = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $guestRepo -ScriptBlock {
+    param($p) Test-Path (Join-Path $p 'package.json')
+}
+
+if (-not $SkipProvision -and -not $hasRepo) {
+    Write-Host 'Guest has no repo -- provisioning...' -ForegroundColor Yellow
+    & (Join-Path $PSScriptRoot 'provision-test-vm.ps1') `
+        -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
+    if ($LASTEXITCODE -ne 0) { throw "provision-test-vm.ps1 failed ($LASTEXITCODE)." }
+
+    # Snapshot the provisioned-but-driverless state, so every later run
+    # rolls back to here in seconds instead of re-provisioning.
+    if (-not (Get-VMSnapshot -VMName $VMName -Name 'provisioned' -ErrorAction SilentlyContinue)) {
+        Write-Host "Taking checkpoint 'provisioned'..." -ForegroundColor Yellow
+        Checkpoint-VM -Name $VMName -SnapshotName 'provisioned'
+    }
+} elseif (-not $hasRepo) {
+    throw "Guest has no repo at $guestRepo and -SkipProvision was passed."
+}
+
+# ── Deploy the driver under test ───────────────────────────────
+if (-not $SkipDeploy) {
+    Write-Host 'Deploying driver...' -ForegroundColor Yellow
+    & (Join-Path $PSScriptRoot 'deploy-to-vm.ps1') `
+        -VMName $VMName -AdminUser $AdminUser -AdminPassword $AdminPassword
+    if ($LASTEXITCODE -ne 0) { throw "deploy-to-vm.ps1 failed ($LASTEXITCODE)." }
+}
+
+# ── Run the suite in the guest ─────────────────────────────────
+Write-Host ''
+Write-Host "Running suite in guest (timeout ${TimeoutMinutes}m)..." -ForegroundColor Cyan
+
+$session = New-PSSession -VMName $VMName -Credential $cred
+$suite = $null
+try {
+    # Run inside a job so a wedged guest cannot hang the host forever.
+    # A hung suite is the common failure mode here, per the repo's own
+    # run-tests skill, and there was previously no watchdog anywhere in
+    # the VM path.
+    $job = Invoke-Command -Session $session -AsJob -ArgumentList $guestRepo -ScriptBlock {
+        param($repo)
+        Set-Location $repo
+        $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+        if (-not (Test-Path $bun)) { $bun = 'bun' }
+        $env:GCOM_SKIP_ALLURE_REPORT = '1'
+        $out = & $bun run scripts/run-tests.ts 2>&1 | Out-String
+        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+    }
+
+    if (-not (Wait-Job $job -Timeout ($TimeoutMinutes * 60))) {
+        Stop-Job $job -ErrorAction SilentlyContinue
+        throw "Suite exceeded ${TimeoutMinutes} minutes in the guest. The VM is left running for inspection: vmconnect localhost '$VMName'"
+    }
+    $suite = Receive-Job $job
+    Remove-Job $job -Force -ErrorAction SilentlyContinue
+
+    if ($suite -and $suite.Output) {
+        Write-Host ''
+        Write-Host '── guest output (tail) ──' -ForegroundColor DarkGray
+        ($suite.Output -split "`r?`n" | Select-Object -Last 40) | ForEach-Object {
+            Write-Host "  $_" -ForegroundColor Gray
+        }
+    }
+
+    # ── Bring results back ─────────────────────────────────────
+    #
+    # The whole point of running run-tests.ts rather than scraping
+    # stdout: allure-results/ holds per-test JUnit XML, which the host
+    # can turn into the same report a host-side run produces.
+    Write-Host ''
+    Write-Host 'Copying allure-results/ back to host...' -ForegroundColor Yellow
+    $guestResults = Join-Path $guestRepo 'allure-results'
+    $hasResults = Invoke-Command -Session $session -ArgumentList $guestResults -ScriptBlock {
+        param($p) Test-Path $p
+    }
+
+    if ($hasResults) {
+        if (Test-Path $resultsDir) { Remove-Item $resultsDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $resultsDir -Force | Out-Null
+        Copy-Item -FromSession $session -Path (Join-Path $guestResults '*') `
+                  -Destination $resultsDir -Recurse -Force -ErrorAction Stop
+        $n = @(Get-ChildItem $resultsDir -File -ErrorAction SilentlyContinue).Count
+        Write-Host "  $n file(s) copied to $resultsDir" -ForegroundColor Green
+    } else {
+        Write-Warning "Guest wrote no allure-results/. The suite likely died before any test file finished."
+    }
+} finally {
+    Remove-PSSession $session -ErrorAction SilentlyContinue
+}
+
+# ── Regenerate the report on the host ──────────────────────────
+if (Test-Path $resultsDir) {
+    Push-Location $repoRoot
+    try {
+        & bun run scripts/generate-allure-report.ts
+        if ($LASTEXITCODE -ne 0) { Write-Warning "Allure report generation exited $LASTEXITCODE." }
+    } catch {
+        Write-Warning "Could not regenerate the Allure report: $_"
+    } finally { Pop-Location }
+}
+
+if ($StopVMWhenDone) {
+    Write-Host "Stopping '$VMName'..." -ForegroundColor Yellow
+    Stop-VM -Name $VMName -Force -ErrorAction SilentlyContinue
+}
+
+# ── Verdict ────────────────────────────────────────────────────
+Write-Host ''
+$code = if ($suite) { $suite.ExitCode } else { 1 }
+if ($code -eq 0) {
+    Write-Host 'Suite PASSED in the VM.' -ForegroundColor Green
+} else {
+    Write-Host "Suite FAILED in the VM (exit $code)." -ForegroundColor Red
+    Write-Host "  Report: $(Join-Path $repoRoot 'allure-report\index.html')" -ForegroundColor Gray
+}
+exit $code

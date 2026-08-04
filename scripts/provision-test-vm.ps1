@@ -218,9 +218,18 @@ try {
         if (-not $bun) { return 'FAILED: bun not found in guest' }
         Set-Location $d
         $out = & $bun install 2>&1 | Out-String
-        "$out`nexit=$LASTEXITCODE"
+        [pscustomobject]@{ Output = $out; ExitCode = $LASTEXITCODE }
     }
-    Write-Host ($inst -split "`n" | Select-Object -Last 8 | Out-String)
+    Write-Host (($inst.Output -split "`n" | Select-Object -Last 8) -join "`n")
+
+    # The exit code used to be stringified into the output and never
+    # tested, so a failed `bun install` printed in grey and the script
+    # went on to report "Guest provisioned". Every later step then failed
+    # for reasons that looked nothing like a missing dependency.
+    if ($inst -is [string] -or $inst.ExitCode -ne 0) {
+        $detail = if ($inst -is [string]) { $inst } else { $inst.Output }
+        throw "bun install failed in the guest (exit $(if ($inst -is [string]) { 'n/a' } else { $inst.ExitCode })):`n$detail"
+    }
 
     Write-Host 'Verifying the guest can load the addon...'
     $probe = Invoke-Command -Session $session -ArgumentList $guestRepo -ScriptBlock {
@@ -241,6 +250,23 @@ try {
         $out
     }
     Write-Host "  $($probe.Trim())" -ForegroundColor Gray
+
+    # Assert, don't just print. An ERR_DLOPEN_FAILED here means the VC++
+    # runtime is missing or the addon was built for the wrong arch --
+    # both of which surface much later as baffling test failures. This
+    # exact failure mode is recorded in ATTEMPTS.md as having cost real
+    # debugging time.
+    if ($probe -notmatch 'addon exports:') {
+        throw @"
+The guest could not load the native addon:
+
+$($probe.Trim())
+
+The addon is present but not loadable. Usual causes: the VC++
+redistributable did not install, or node/addon/ghostcom.node was built
+for a different architecture than the guest.
+"@
+    }
 }
 finally {
     if ($session) { Remove-PSSession $session -ErrorAction SilentlyContinue }

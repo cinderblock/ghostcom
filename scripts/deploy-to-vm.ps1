@@ -75,6 +75,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot 'vm-guard.ps1')
+Enter-GcomVmLock -VMName $VMName -Activity 'deploy-to-vm'
+
 # $PSScriptRoot is <repo>/scripts, so one Split-Path lands on the repo
 # root. (This used to take the parent twice, which resolved above the
 # repo and made every path below miss - see ATTEMPTS.md.)
@@ -98,8 +101,18 @@ if (-not $SkipBuild) {
     Write-Host 'Building and signing driver...' -ForegroundColor Green
     # Delegate rather than reimplement: build-driver.ps1 owns MSBuild
     # discovery, the self-signed cert, Inf2Cat and catalog signing.
-    & (Join-Path $PSScriptRoot 'build-driver.ps1') -Configuration $Configuration -Platform $Platform
-    if ($LASTEXITCODE -ne 0) { throw "build-driver.ps1 failed ($LASTEXITCODE)." }
+    #
+    # Run it as a child process and judge it by THAT process's exit code.
+    # Calling it with `&` and then testing $LASTEXITCODE is wrong:
+    # build-driver.ps1 is a PowerShell script, not a native executable,
+    # so $LASTEXITCODE still holds whatever the last native command
+    # inside it happened to set -- likely signtool or Inf2Cat. That
+    # reports failure for a build that succeeded, and success for a
+    # build that failed before running any native tool.
+    $buildScript = Join-Path $PSScriptRoot 'build-driver.ps1'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript `
+        -Configuration $Configuration -Platform $Platform
+    if ($LASTEXITCODE -ne 0) { throw "build-driver.ps1 failed (exit $LASTEXITCODE)." }
 }
 
 # ── Collect the package ────────────────────────────────────────
@@ -281,12 +294,24 @@ public static extern bool CloseHandle(IntPtr h);
     }
     $verify | Format-List
 
+    # Throw, don't warn. A deploy that leaves the driver unloaded is a
+    # failed deploy, and anything downstream -- a suite run especially --
+    # would otherwise proceed against a guest with no driver and report
+    # a wall of test failures instead of the one real cause.
     $healthy = ($verify.Service -match 'RUNNING') -and ($verify.DeviceState -eq 'OK')
-    if ($healthy) {
-        Write-Host 'Driver is loaded and the device started.' -ForegroundColor Green
-    } else {
-        Write-Warning "Driver did not come up cleanly. Inspect with: vmconnect localhost '$VMName'"
+    if (-not $healthy) {
+        throw @"
+Driver did not come up cleanly in '$VMName'.
+
+  Service:      $($verify.Service)
+  Device state: $($verify.DeviceState)
+  Control dev:  $($verify.ControlDev)
+
+Inspect with: vmconnect localhost '$VMName'
+Roll back:    Restore-VMSnapshot -VMName '$VMName' -Name clean -Confirm:`$false
+"@
     }
+    Write-Host 'Driver is loaded and the device started.' -ForegroundColor Green
 }
 finally {
     if ($session) { Remove-PSSession $session -ErrorAction SilentlyContinue }

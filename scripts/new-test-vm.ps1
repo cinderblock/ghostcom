@@ -87,8 +87,15 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot 'vm-guard.ps1')
+
 Write-Host "GhostCOM test VM: $Name" -ForegroundColor Cyan
 Write-Host '=======================' -ForegroundColor Cyan
+
+# Claim the host before touching Hyper-V at all. Creating a VM is the one
+# operation that can leave a SECOND test VM running, so the guard has to
+# come before -Replace tears anything down, not just before Start-VM.
+Enter-GcomVmLock -VMName $Name -Activity 'new-test-vm'
 
 # ── Resolve the golden image ───────────────────────────────────
 $imageRoot = $null
@@ -267,23 +274,55 @@ if (-not $NoStart) {
         Start-Sleep -Seconds 10
     }
 
-    if ($ready) {
-        Write-Host '  Guest provisioned and logged on.' -ForegroundColor Green
-    } elseif ($sawHeartbeat) {
-        Write-Warning "Guest booted but did not finish provisioning within $ReadyTimeoutMinutes minutes. Look at the console: vmconnect localhost '$Name'"
-    } else {
-        Write-Warning "Guest never reported a heartbeat within $ReadyTimeoutMinutes minutes. Look at the console: vmconnect localhost '$Name'"
+    # A timeout used to be a warning, which meant the script exited 0
+    # handing back a VM that never finished provisioning. Everything
+    # downstream then failed with a confusing PowerShell Direct error
+    # instead of "the guest never came up". Fail here, where the cause
+    # is still obvious.
+    if (-not $ready) {
+        $why = if ($sawHeartbeat) {
+            "booted but did not finish provisioning"
+        } else {
+            "never reported a heartbeat"
+        }
+        throw "Guest $why within $ReadyTimeoutMinutes minutes. Look at the console: vmconnect localhost '$Name'"
+    }
+    Write-Host '  Guest provisioned and logged on.' -ForegroundColor Green
+
+    # ── Baseline checkpoint ────────────────────────────────────
+    #
+    # This is the point the comment above has always described and the
+    # script never actually reached: provisioned, logged on, and no
+    # driver installed yet. Taking it here rather than printing
+    # instructions is what makes an automated run able to recover from a
+    # bugcheck without a human.
+    #
+    # Named 'clean' because every doc and every rollback instruction in
+    # this repo references that name.
+    if (-not (Get-VMSnapshot -VMName $Name -Name 'clean' -ErrorAction SilentlyContinue)) {
+        Write-Host "Taking baseline checkpoint 'clean'..." -ForegroundColor Yellow
+        Checkpoint-VM -Name $Name -SnapshotName 'clean'
+        Write-Host "  Checkpoint 'clean' taken." -ForegroundColor Green
     }
 }
+
+# Stamp it, so the concurrency guard recognises this VM even if someone
+# renames it away from the *GhostCOM* pattern.
+Set-GcomVmMarker -VMName $Name
 
 Write-Host ''
 Write-Host "VM '$Name' ready." -ForegroundColor Green
 Write-Host "  Disk:   $diffPath (differencing off $(Split-Path -Leaf $BaseImage))"
 Write-Host '  Console: vmconnect localhost ' -NoNewline; Write-Host "'$Name'"
+if (-not $NoStart) {
+    Write-Host "  Baseline checkpoint 'clean' taken automatically."
+}
 Write-Host ''
-Write-Host 'Take a clean checkpoint before the first driver install:' -ForegroundColor Cyan
-Write-Host "  Checkpoint-VM -Name '$Name' -SnapshotName 'clean'"
-Write-Host 'Roll back after a bugcheck:' -ForegroundColor Cyan
+Write-Host 'Next:' -ForegroundColor Cyan
+Write-Host "  .\scripts\provision-test-vm.ps1 -VMName '$Name'"
+Write-Host "  .\scripts\run-tests-in-vm.ps1   -VMName '$Name'"
+Write-Host ''
+Write-Host 'Roll back manually after a bugcheck (run-tests-in-vm does this for you):' -ForegroundColor Cyan
 Write-Host "  Restore-VMSnapshot -VMName '$Name' -Name 'clean' -Confirm:`$false"
-Write-Host 'Or just recycle it entirely:' -ForegroundColor Cyan
+Write-Host 'Or recycle it entirely:' -ForegroundColor Cyan
 Write-Host "  .\scripts\new-test-vm.ps1 -Name '$Name' -Replace"

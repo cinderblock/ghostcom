@@ -128,6 +128,9 @@ Write-Host "  baseline: $BaselineRef"
 Write-Host "  current:  $(git -C $repoRoot rev-parse --short HEAD) ($(git -C $repoRoot rev-parse --abbrev-ref HEAD))"
 Write-Host "  tests:    $($Tests -join ', ')"
 
+. (Join-Path $PSScriptRoot 'vm-guard.ps1')
+Enter-GcomVmLock -VMName $VMName -Activity 'compare-drivers'
+
 $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
 if (-not $vm) { throw "VM '$VMName' does not exist. Create it with new-test-vm.ps1." }
 $vmWasOff = ($vm.State -ne 'Running')
@@ -317,3 +320,11 @@ finally {
         Write-Host "NOTE: the VM was off before this run and is still running. Stop it with: Stop-VM -Name '$VMName' -Force" -ForegroundColor Yellow
     }
 }
+
+# A comparison that prints REGRESSION in red and then exits 0 cannot gate
+# anything -- CI reads the exit code, not the colour. NO DATA is also a
+# failure: it means the comparison never actually demonstrated anything,
+# which must not be mistaken for agreement.
+if ($regressions -gt 0) { exit 1 }
+if ($noData -gt 0) { exit 2 }
+exit 0

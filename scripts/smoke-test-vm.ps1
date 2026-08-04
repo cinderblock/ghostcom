@@ -44,6 +44,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot 'vm-guard.ps1')
+Enter-GcomVmLock -VMName $VMName -Activity 'smoke-test-vm'
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $cliPath  = Join-Path $env:TEMP 'ghostcom-smoke-cli.exe'
 
