@@ -35,6 +35,41 @@ interface NativeAddon {
 
 function sleep(ms: number) { return new Promise<void>(r => setTimeout(r, ms)); }
 
+/**
+ * Poll a PowerShell probe until its output matches, or time out.
+ *
+ * A port becoming visible to PnP is two events, not one: the driver
+ * creates the child devnode, and *then* the Ports class installer runs
+ * and gives it a FriendlyName and Status=OK. Only the second makes it
+ * visible to `Get-PnpDevice -Class Ports` and `Win32_PnPEntity`.
+ *
+ * The gap between them is not fixed. On this workstation it fits inside
+ * the 500 ms settle in beforeEach; in a Hyper-V guest it does not, and
+ * exactly the two assertions that need the class installer failed while
+ * the three that only need what the driver writes itself (SERIALCOMM,
+ * GetPortNames, Open) passed. Same commit passed 5/5 on the host and
+ * 3/5 in the VM.
+ *
+ * So this is not "wait longer" — a fixed sleep tuned on one machine is
+ * how that flakiness got here. Poll for the condition and give up only
+ * after a real timeout. The assertion still fails properly if the port
+ * never enumerates; it just no longer fails because the host was busy.
+ */
+async function waitForPs(
+  script: string,
+  matches: (stdout: string) => boolean,
+  timeoutMs = 20_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  let last = "";
+  for (;;) {
+    last = ps(script).stdout;
+    if (matches(last)) return last;
+    if (Date.now() >= deadline) return last;
+    await sleep(500);
+  }
+}
+
 /** Invoke PowerShell and return stdout trimmed. */
 function ps(script: string): { stdout: string; stderr: string; exitCode: number } {
   const r = spawnSync(
@@ -125,15 +160,16 @@ describe("GhostCOM — Windows PnP enumeration (expected failures until PDO rewr
     expect(r.stdout).toContain("FOUND");
   });
 
-  it("Get-PnpDevice -Class Ports lists our COM port", () => {
+  it("Get-PnpDevice -Class Ports lists our COM port", async () => {
     if (!addonAvailable) { console.log(SKIP_MSG); return; }
-    const r = ps(`
+    const re = new RegExp(`\\(COM${portNumber}\\)`);
+    const out = await waitForPs(`
       Get-PnpDevice -Class Ports -Status OK -ErrorAction SilentlyContinue |
         Where-Object { $_.FriendlyName -match "\\(COM${portNumber}\\)" } |
         Select-Object -ExpandProperty FriendlyName |
         Out-String
-    `);
-    expect(r.stdout).toMatch(new RegExp(`\\(COM${portNumber}\\)`));
+    `, s => re.test(s));
+    expect(out).toMatch(re);
   });
 
   it("[System.IO.Ports.SerialPort]::GetPortNames() includes our COM port", () => {
@@ -154,16 +190,17 @@ describe("GhostCOM — Windows PnP enumeration (expected failures until PDO rewr
     expect(r.stdout).toBe("OPENED");
   });
 
-  it("Get-CimInstance Win32_PnPEntity GUID_DEVINTERFACE_COMPORT lists our port", () => {
+  it("Get-CimInstance Win32_PnPEntity GUID_DEVINTERFACE_COMPORT lists our port", async () => {
     if (!addonAvailable) { console.log(SKIP_MSG); return; }
     // GUID_DEVINTERFACE_COMPORT = {86E0D1E0-8089-11D0-9CE4-08003E301F73}
     // Appears on any device that has registered the serial-port class interface.
-    const r = ps(`
+    const re = new RegExp(`\\(COM${portNumber}\\)`);
+    const out = await waitForPs(`
       Get-CimInstance -Namespace root\\cimv2 -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue |
         Where-Object { $_.ClassGuid -eq "{4d36e978-e325-11ce-bfc1-08002be10318}" -and $_.Name -match "\\(COM${portNumber}\\)" } |
         Select-Object -ExpandProperty Name |
         Out-String
-    `);
-    expect(r.stdout).toMatch(new RegExp(`\\(COM${portNumber}\\)`));
+    `, s => re.test(s));
+    expect(out).toMatch(re);
   });
 });

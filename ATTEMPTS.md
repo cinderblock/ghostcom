@@ -1889,6 +1889,307 @@ COM numbers.**
 
 ---
 
+## 2026-08-03 — VM suite runs end to end; the bun installer kills itself with its own progress bar
+
+First successful full run of `scripts/run-tests-in-vm.ps1`. Every stage
+worked: rollback, provision, `provisioned` checkpoint, host build +
+test-sign, deploy with verification, suite in guest, results copied
+back, report regenerated on the host.
+
+### The one real blocker, and it was not networking
+
+Provisioning died with:
+
+```
+bun: FAILED: #=#=#
+Could not install bun in the guest. FAILED: #=#=#
+```
+
+`#=#=#` is curl's progress bar arriving as the *exception message*. The
+obvious read is "the guest has no internet". **It does.** Measured from
+inside the guest at the time: DNS resolved, and
+`Invoke-WebRequest https://bun.sh/install.ps1` returned **200**.
+
+The real cause is the remote runspace. `provision-test-vm.ps1` already
+knew half of this — its comment explains that piping the installer into
+`Invoke-Expression` dies with an empty exception, so it downloads the
+script and runs it as a file instead. That is necessary but **not
+sufficient**: the call was
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst 2>&1 | Out-Null
+```
+
+and `2>&1 |` still routes the child's output through the runspace, where
+the installer's progress writes break it. `Out-Null` does not help — the
+damage happens on the way into the pipeline, not at the end of it.
+
+**Fix: redirect every stream to a file inside the guest**, so nothing
+crosses the runspace boundary at all:
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $inst *> $log
+```
+
+Verified against the same guest: installer exit 0, bun 1.3.14 installed.
+
+Nearby, the VC++ redist install is **not** affected — `Start-Process
+-Wait -PassThru` runs in its own console, so its output never enters the
+runspace. The distinction is the transport, not the download.
+
+### Generalisation worth remembering
+
+Any native tool that draws a progress bar (curl, wget, msiexec UI,
+7-zip) is a hazard inside `Invoke-Command`. Redirect all streams to a
+file in the guest and read the file afterwards. Judge success by the
+artifact — "is bun.exe present" — not by parsing output that may never
+arrive intact.
+
+### $LASTEXITCODE after an in-process PowerShell script is meaningless
+
+Fixed in `deploy-to-vm.ps1` (call to `build-driver.ps1`), then
+immediately reintroduced twice in the new `run-tests-in-vm.ps1`. `&
+script.ps1` followed by `$LASTEXITCODE` reads whatever the last *native*
+command inside that script set — cargo, msbuild, signtool — not the
+script's outcome. It invents failures for successful runs.
+
+Two correct options: spawn a child `powershell.exe` and read the process
+exit code (what `compare-drivers.ps1` does), or let the exception
+propagate under `$ErrorActionPreference = 'Stop'` and drop the check.
+
+### Result of the run
+
+10 bun test files + hygiene. Three files failed:
+
+- `serialport-pkg.bun.test.ts` (2/4) — **expected**, tracked in ISSUES.md
+  as the Bun × serialport regression.
+- `throughput.test.ts` (1/5) — asserts absolute MB/s; the VM sits on the
+  threshold. `compare-drivers.ps1` already documents this as why it
+  takes best-of-N.
+- `enumeration.test.ts` (2/5) — **not yet triaged.** Genuinely unknown
+  whether this is VM-specific or real.
+
+The node suite skipped entirely: **no Node.js in the guest image**, so
+`serialport-pkg.node.test.mjs` never runs there. The host covers it; the
+VM currently does not.
+
+### The leak sweep works, and its "freed" line does not
+
+`sweepLeakedDevnodes()` fired in the guest and removed **66/66** phantom
+devnodes. Verified afterwards from inside the guest: 0 `GCOM\COMPORT`
+devnodes, 0 ComDB claims, 0 `PortName` owners — exactly the desired end
+state.
+
+The summary printed `COM numbers freed: (none)` alongside those 66
+removals.
+
+**Correction to an earlier reading of this.** That was first written up
+here as "cannot both be true". It can. `freed` is computed as
+`claims_before - claims_after`, so it is `(none)` whenever ComDB was
+*already empty at scan time* — and a guest can hold 66 GhostCOM devnodes
+with an empty ComDB, because the driver writes `PortName` itself via the
+QUERY_ID hook and msports then uses that value instead of allocating one
+(see the 2026-04 entry, "the Ports class installer... if already set, it
+uses that value instead of allocating from ComDB").
+
+So the likely reading is that `(none)` was **correct for that guest**,
+and the host/guest difference is that the host's ComDB was seeded by
+real serial hardware while a fresh guest has none.
+
+Still unconfirmed: nobody has looked at whether the guest's ComDB
+registry value even exists. Check that before treating either the number
+or the theory as settled. The end state — 0 devnodes, 0 claims — is
+measured and is not in question.
+
+---
+
+## 2026-08-03 — `$ErrorActionPreference='Stop'` turns a native command's stderr into a fatal error
+
+The single highest-value gotcha found while automating the VM path. It
+produced three different, entirely misleading failures before the shape
+was clear.
+
+### The rule
+
+Under `$ErrorActionPreference = 'Stop'`, **anything a native command
+writes to stderr becomes a terminating error whose message is that
+stderr text** — even when the command exits 0.
+
+Proved in the guest with a command that cannot fail:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+& cmd.exe /c "echo progress-to-stderr 1>&2 & exit 0" *> $log
+#  -> THREW: progress-to-stderr
+
+$ErrorActionPreference = 'Continue'
+& cmd.exe /c "echo progress-to-stderr 1>&2 & exit 0" *> $log
+#  -> no throw (rc=0)
+```
+
+Note the exit code is **0** in both cases. Nothing failed. The write
+itself is the error.
+
+### Why it is so hard to recognise
+
+The exception message is the tool's own stderr, so it never looks like a
+PowerShell problem. Observed messages, all from healthy commands:
+
+| Command | Exception message | Looks like |
+|---|---|---|
+| bun's `install.ps1` (curl inside) | `#=#=#` | a broken download / no network |
+| `bun install` | `Saved lockfile` | nonsense |
+| `bun test` | a failing assertion | an infrastructure fault, not a test result |
+
+The bun one cost two full runs, because "FAILED: #=#=#" reads exactly
+like a dead network. It was not: DNS resolved and `https://bun.sh` returned
+**200** throughout.
+
+### What does NOT fix it
+
+- `2>$null` — redirects a *process's* stderr; cannot suppress a
+  PowerShell `CommandNotFoundException` or a `NativeCommandError`.
+- `2>&1 | Out-Null` — the records still surface as errors on the way in.
+- `*> $log` — **the error is raised on the write, before redirection
+  matters.** This was tried and shipped as a "fix" that fixed nothing;
+  the next run failed identically.
+
+### What does
+
+Relax the preference across the native call and judge the command by its
+**exit code or its artifact**:
+
+```powershell
+$prev = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try   { & native.exe args *> $log; $rc = $LASTEXITCODE }
+finally { $ErrorActionPreference = $prev }
+```
+
+`compare-drivers.ps1`'s `Invoke-Native` already carried the right
+principle — *judge native commands by exit code, not stderr* — it just
+had not been applied anywhere else.
+
+### Remote scriptblocks inherit the client's preference
+
+This is what spread it. `Invoke-Command -Session` scriptblocks inherit
+the **caller's** `$ErrorActionPreference`, so every one of these scripts
+propagated `Stop` into the guest. Five sites needed hardening:
+`provision-test-vm.ps1` (bun install, addon probe),
+`run-tests-in-vm.ps1` (the suite itself — a test suite writes to stderr
+constantly, so it would have died on its first diagnostic),
+`compare-drivers.ps1` (`bun test`), `smoke-test-vm.ps1` (the Go CLI
+checks), `deploy-to-vm.ps1` (guest installer + `sc.exe query`, which
+writes to stderr precisely when the service is absent — the case the
+check exists to report).
+
+### A related trap in the same family
+
+`& node --version 2>$null` to test whether node exists raises
+`CommandNotFoundException` under `Stop` — so the probe throws on exactly
+the machines where the answer is "no". Use `Get-Command node
+-ErrorAction SilentlyContinue` instead.
+
+### Do not
+
+- Do not use a bare native invocation to test for a command's presence.
+- Do not add a stream redirect and assume a stderr-related failure is
+  fixed. Verify by running the thing, not by reading the diff.
+
+---
+
+## 2026-08-03 — enumeration fails 2/5 in a fresh VM: ghostcom-port.inf was never staged
+
+**The real cause, after one wrong diagnosis.**
+
+`enumeration.test.ts` passed 5/5 on this workstation and failed 2/5 in a
+fresh VM, same commit. The two failures were exactly the assertions that
+need the Ports class installer to have run:
+
+| Assertion | Fresh VM |
+|---|---|
+| SERIALCOMM contains our port | pass |
+| `GetPortNames()` includes it | pass |
+| `SerialPort.Open()` succeeds | pass |
+| `Get-PnpDevice -Class Ports` lists it | **fail** |
+| `Win32_PnPEntity` lists it | **fail** |
+
+### The wrong diagnosis, and what disproved it
+
+First read was "the class installer is slower in a guest than the test's
+fixed 500 ms settle". Plausible, and wrong. Replacing the sleep with a
+20-second poll changed nothing — the two tests then took **23.3 s and
+25.2 s**, i.e. they polled the entire budget and gave up. The port does
+not enumerate late in a VM. It never enumerates at all.
+
+Measuring also killed a supporting guess: those WMI queries are cheap in
+the guest (271 ms for a full `Win32_PnPEntity` scan, 36 ms filtered), so
+polling was never a cost problem either.
+
+### The actual cause
+
+`ghostcom.inf` installs the bus (`Root\GhostCOM`). The COM-port children
+it enumerates are matched by a **separate** package, `ghostcom-port.inf`
+— and `scripts/install-driver.ps1` only ever installed the first one.
+
+In the guest:
+
+```
+GhostcomInfInStore     : True
+GhostcomPortInfInStore : False
+child devnode          : GCOM\COMPORT\1&79F5D87&0&1  class=  status=Error  name=
+```
+
+No INF matches the child's hardware ID, so it has no class, no
+FriendlyName, and `Status=Error`. Everything the *driver* writes itself
+still works — SERIALCOMM, the symlink, opening `COM<N>` — which is
+precisely why three assertions passed and the class-installer-dependent
+two did not.
+
+This machine passed 5/5 only because `ghostcom-port.inf` had been staged
+here at some point (`oem56.inf`) and never removed. A long-lived
+workstation was hiding a bug that any clean machine reproduces
+immediately — including, eventually, any user's.
+
+### Proof of the fix
+
+Staging it by hand in the guest:
+
+```
+pnputil /add-driver C:\GhostCOM\ghostcom-port.inf /install
+  -> Driver package added successfully.  Published Name: oem1.inf
+  -> Driver package installed on device: GCOM\COMPort\1&79f5d87&0&1
+```
+
+immediately turned the same devnode into:
+
+```
+Class: Ports   Status: OK   FriendlyName: GhostCOM Virtual Serial Port (COM1)
+```
+
+and both failing queries started returning it.
+
+`install-driver.ps1` now stages `ghostcom-port.inf` alongside
+`ghostcom.inf`, and warns loudly if it is missing.
+
+### On the polling change
+
+The poll in `enumeration.test.ts` was justified by the wrong hypothesis,
+but it is kept: it returns immediately when the condition holds (no cost
+on the happy path) and, when it does not, it proves absence over 20
+seconds instead of asserting it at one arbitrary instant. That is what
+turned "maybe we looked too early" into "it never enumerates", which is
+what found the real bug.
+
+### Do not
+
+- Do not trust "passes on my machine" for anything PnP. A workstation
+  accumulates staged INFs, and the driver store is not part of the repo.
+- Do not conclude "timing" from a test that fails early. Make it wait
+  and watch what it does with the time.
+
+---
+
 ## 2026-08-04 — Incident: a test-report script destroyed data outside the repo
 
 The worst bug this project has produced, and it was in tooling, not the
@@ -1950,3 +2251,93 @@ outside the repository — one that held real work. This ran from
   cleans its target first. It is evidence about the aftermath only.
 - Do not delete anything outside the repository to tidy up. Report it
   and let the owner decide.
+
+---
+
+## 2026-08-04 — Layered VM images: base -> deps -> repo -> ephemeral
+
+Hyper-V differencing disks used as container layers. Working end to end.
+
+```
+base   ghostcom-base-10.0.26100.1742.1742.vhdx  10.22 GB  RO
+deps   layer-deps-507a2b970994.vhdx              4.35 GB  RO   bun + Node + VC++, no project code
+repo   layer-repo-f51a3519c812.vhdx              1.25 GB  RO   repo + node_modules
+run    run-<pid>.vhdx                            ephemeral, deleted after the run
+```
+
+`.\scripts\build-vm-layer.ps1 -Layer all` builds and seals the cached
+layers; `.\scripts\run-tests-in-vm.ps1 -Ephemeral` stacks a throwaway
+disk on `repo`, overlays the current checkout, runs, extracts
+`allure-results/`, then destroys the disk.
+
+### Things that bit, worth not re-discovering
+
+**`New-VHD` refuses `.avhdx`.** Hyper-V names its own checkpoint disks
+`.avhdx`, so it looks like the natural extension for a scratch layer. It
+is not creatable: *"The file extension ... is invalid. Virtual hard disk
+for this operation must have a .vhd or .vhdx extension."* Use `.vhdx`.
+
+**A layer builder must wait for the readiness marker, not for
+PowerShell Direct.** Booting the base image fresh, PowerShell Direct
+starts answering *minutes* before the guest is usable — it responds
+while OOBE is still running FirstLogonCommands under a temporary
+account. Work started in that window dies when the real logon takes
+over; observed as the Node MSI failing with **"The Hyper-V socket target
+process has ended."** Wait for `C:\ghostcom-image-ready.txt`.
+`new-test-vm.ps1` already knew this; the builder had to learn it again.
+
+**Seal every parent read-only.** A write to a parent silently
+invalidates every descendant, and nothing reports it until a child fails
+to boot. `New-DiffDisk` refuses to stack on a writable parent, and
+`Set-LayerUnsealed` refuses while descendants exist.
+
+**"Exists" is not "usable".** The first deps build died half-way and
+left a 4 GB VHDX behind. A layer counts as usable only if its sidecar
+manifest says `sealed`, so the corpse was correctly ignored rather than
+reused as a toolchain image.
+
+**Shut the builder guest down cleanly before sealing.** A `TurnOff` can
+leave the filesystem mid-write, and every child inherits that.
+
+**Overlay, do not wipe.** The ephemeral layer lands the current checkout
+on a repo layer that already contains `node_modules`. The old copy step
+began with `Remove-Item -Recurse`, which would delete the single most
+expensive cached artifact. `-Overlay` keeps the tree and lets
+`Expand-Archive` overwrite file by file, then skips `bun install`
+(the lockfile cannot have changed — a lockfile change produces a
+different layer key).
+
+**Delete the ephemeral layer only after the results are off the guest.**
+Teardown before extraction throws away the only thing the run produced.
+
+### Cache keys
+
+`deps` keys on the toolchain spec; `repo` keys on `bun.lock` +
+`package.json`. Source changes deliberately do **not** invalidate the
+repo layer — they belong to the ephemeral layer — or every commit would
+trigger a multi-minute rebuild.
+
+### Result of the first ephemeral run
+
+| file | tests | failures |
+|---|---|---|
+| compat | 5 | 0 |
+| e2e | 8 | 0 |
+| enumeration | 5 | **0** |
+| error-injection | 11 | 0 |
+| large-write | 2 | 0 |
+| port-scaling | 6 | 0 |
+| port-selection | 3 | 0 |
+| robustness | 5 | 0 |
+| serialport-pkg.bun | 4 | 2 (expected, ISSUES.md) |
+| **serialport-pkg.node** | **4** | **0** |
+| suite-hygiene | 1 | 0 |
+| throughput | 5 | 1 (VM on the MB/s threshold) |
+
+`serialport-pkg.node` passing 4/4 while `serialport-pkg.bun` fails 2/4
+on the same machine, same driver, is the point of having Node in the
+guest: it isolates the failure to Bun's event loop rather than the
+driver, exactly as ISSUES.md claims.
+
+Afterwards: ephemeral disk gone, all three parents still read-only, host
+ComDB unchanged at 3,4,5,8 with zero GhostCOM devnodes.

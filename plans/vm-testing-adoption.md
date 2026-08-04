@@ -111,7 +111,191 @@ it). `414d0a7` documents it in ATTEMPTS.md.
 
 ---
 
-## Phase 2 — VM adoption (NOT STARTED)
+## Phase 2 — VM adoption (IN PROGRESS)
+
+Branch `vm-test-automation`, worktree
+`C:\Users\camer\.t3\worktrees\node-null\vm-test-automation`.
+
+### Done
+
+- [x] Cherry-picked the seven scripts + `plans/driver-test-vm.md` onto a
+      branch off master, unmodified, as a reviewable baseline (`88d7933`).
+- [x] `scripts/vm-guard.ps1` — one test VM per host. Mutex (stops our own
+      scripts racing) + live Hyper-V check (catches a VM started by hand).
+      Wired into `new-test-vm`, `deploy-to-vm`, `smoke-test-vm`,
+      `compare-drivers`, `run-tests-in-vm`.
+- [x] `scripts/vm-guard.tests.ps1` — covers both layers including a real
+      second `powershell.exe`. Passes.
+- [x] `scripts/run-tests-in-vm.ps1` — the runner that was advertised in
+      two scripts but never existed. Rollback → deploy → run
+      `run-tests.ts` in guest → copy `allure-results/` back → regenerate
+      report → exit with the suite's code. Adds a `provisioned`
+      checkpoint as the per-run baseline.
+- [x] `new-test-vm.ps1` takes the `clean` checkpoint its comment always
+      promised; readiness timeout throws instead of warning.
+- [x] `deploy-to-vm.ps1` — unhealthy driver is fatal; build exit code
+      read from a child process instead of a meaningless `$LASTEXITCODE`.
+- [x] `provision-test-vm.ps1` — `bun install` and the addon probe now
+      assert instead of printing.
+- [x] `compare-drivers.ps1` — exits 1 on regression, 2 on NO DATA.
+- [x] `run-tests.ts` — post-suite devnode/ComDB sweep (the interim
+      mitigation below), plus `GCOM_SKIP_ALLURE_REPORT`.
+- [x] Pruned the stale sections of `plans/driver-test-vm.md`.
+
+### Verified
+
+- All ten VM scripts parse.
+- Guard self-test passes, including cross-process exclusion.
+- A real entry point (`smoke-test-vm.ps1`) refuses a second VM and exits 1.
+  *(Note: `... | Select-Object -First N` masks `$LASTEXITCODE` — check
+  exit codes on an unpiped invocation, or you will read a false 0.)*
+- `scripts/run-tests.ts` typechecks clean under `--strict`. **`bun run
+  typecheck` does not cover `scripts/`** — it compiles `node/ts` only, so
+  changes there must be checked separately.
+- The sweep command runs clean and reports "Nothing leaked."
+
+### VERIFIED end to end (2026-08-03)
+
+`run-tests-in-vm.ps1` has now run the full path successfully:
+
+```
+rollback 'clean' -> provision -> checkpoint 'provisioned'
+  -> host build + test-sign -> deploy (driver RUNNING / device OK)
+  -> suite in guest (10 files + hygiene)
+  -> 12 result files copied back
+  -> report regenerated on host (55 test cases)
+  -> exit 1 (the SUITE's verdict, not a pipeline failure)
+```
+
+The exit code reflecting the suite rather than the plumbing is the
+intended contract, and it held.
+
+Also verified: `sweepLeakedDevnodes()` fired **inside the guest** and
+removed 66/66 phantom devnodes. Guest afterwards: 0 devnodes, 0 ComDB
+claims, 0 `PortName` owners.
+
+Took two runs. The first failed at provisioning — see ATTEMPTS.md
+2026-08-03, "the bun installer kills itself with its own progress bar".
+Root cause was the remote runspace, **not** guest networking (DNS
+resolved and bun.sh returned 200 throughout). Fixed in `05b1cba`.
+
+Before starting, a safety checkpoint `pre-automation-2026-08-03` was
+taken of the guest as the peer session left it, because the default path
+restores `clean` and discards provisioning. That turned out to be the
+right call when run 1 failed mid-provision.
+
+### Test failures from that run — triage state
+
+- `serialport-pkg.bun.test.ts` (2/4) — **expected**, tracked in ISSUES.md.
+- `throughput.test.ts` (1/5) — absolute MB/s assertions; the VM sits on
+  the threshold. Known; `compare-drivers.ps1` takes best-of-N for this.
+- `enumeration.test.ts` (2/5) — **triaged and fixed** (`9718175`).
+
+#### enumeration.test.ts — resolved, not a regression
+
+Ran the same commit on the host: **5/5 pass**. In the VM: 3/5. So it is
+environmental.
+
+The mechanism is precise, not a guess. A port becoming visible to PnP is
+*two* events — the driver creates the child devnode, then the Ports
+class installer runs and gives it a `FriendlyName` and `Status=OK`. Only
+the second makes it visible to `Get-PnpDevice -Class Ports` and
+`Win32_PnPEntity`.
+
+That split matches the failure signature exactly:
+
+| Assertion | Needs class installer? | VM |
+|---|---|---|
+| SERIALCOMM contains our port | no | pass |
+| `GetPortNames()` includes it | no | pass |
+| `SerialPort.Open()` succeeds | no | pass |
+| `Get-PnpDevice -Class Ports` lists it | **yes** | **fail** |
+| `Win32_PnPEntity` lists it | **yes** | **fail** |
+
+`beforeEach` settled for a fixed 500 ms, which covers the gap on this
+workstation and not in a guest. Raising the sleep would just re-tune the
+flake for one more machine, so the two affected assertions now poll for
+the condition with a real timeout. They are unchanged otherwise and
+still fail if the port never enumerates.
+
+Verified 5/5 on the host afterwards in the *same* wall time (13.8s vs
+15.0s), i.e. the poll returns immediately rather than padding each test.
+**Not yet re-run in the VM** — that is the confirming step.
+
+### Known gaps in the VM path
+
+- ~~**No Node.js in the guest**~~ — **fixed** (`155d836`).
+  `provision-test-vm.ps1` installs it from the official MSI, defaulting
+  to the *host's* node version so host-vs-VM comparisons isolate the
+  driver rather than also varying the runtime. Verified installing
+  cleanly (v24.18.0, msiexec exit 0) on a from-`clean` provision.
+  **The node half of the suite has not yet actually run** — see below.
+- The sweep's `COM numbers freed: (none)` line is probably **correct**,
+  not a bug. See the correction in ATTEMPTS.md: `freed` is
+  before-minus-after, so it is empty when ComDB was already empty, and a
+  guest can hold GhostCOM devnodes with an empty ComDB because the
+  driver writes `PortName` itself rather than allocating from msports.
+  Unconfirmed: whether the guest's ComDB value exists at all.
+
+### The big one: stderr under `ErrorActionPreference = 'Stop'`
+
+Cost three misleading failures. Under `Stop`, **any native command's
+stderr write becomes a terminating error carrying that text as its
+message — even on exit 0.** Seen as `#=#=#` (curl progress, read as "no
+network" — the network was fine), `Saved lockfile`, and it would have
+hit `bun test` on its first failing assertion.
+
+Redirection does not fix it (`2>&1`, `*>` — the error is raised on the
+write). Relax the preference across the call and judge by exit code or
+artifact. Remote scriptblocks inherit the *client's* preference, which
+is how one setting reached five call sites. Full writeup in ATTEMPTS.md.
+
+### Currently BLOCKED — one confirming run
+
+Everything is implemented. What has **not** happened is a single VM run
+to confirm two things at once:
+
+1. `node test files run: 1` in the summary (Node is installed; the node
+   half of the suite has still never executed in the guest).
+2. `enumeration.test.ts` at 5/5 in the VM with the polling fix.
+
+The concurrency guard refused the run — correctly — because a second VM,
+`GhostCOM-Cpp5`, is up for the cpp-port work (that worktree is at "step
+5, piece 1" with uncommitted changes, and the VM has been restarted
+mid-session, so it is in active use).
+
+`GhostCOM-Test` was stopped so only one VM is running. To finish:
+
+```
+# once GhostCOM-Cpp5 is off
+.\scripts\run-tests-in-vm.ps1
+```
+
+Expect a from-`clean` provision (bun + VC++ + Node + repo), a fresh
+`provisioned` checkpoint, then the suite. The remaining known-red files
+should be `serialport-pkg` only, with `throughput` possibly flaky on
+threshold.
+
+### The guard, validated in production
+
+Worth recording because it was not a planned test. While this branch was
+being built, the cpp-port session created and started `GhostCOM-Cpp5`
+unprompted. The guard blocked this session's run rather than letting two
+VMs contend — the exact scenario it was asked for. It cannot stop the
+peer (their branch has no guard yet), which is another argument for
+merging.
+
+### Note on the guard's limits
+
+The mutex serialises anything that dot-sources `vm-guard.ps1`. It cannot
+see runs launched from a branch that does not have the guard yet — which
+is exactly the cpp-port worktree today. Until this branch merges, a
+collision on the shared VM is still possible; check for live `bun`
+processes in the guest before starting a run.
+
+---
+
+## Phase 2 — original assessment
 
 ### What already exists, on the branch only
 
@@ -177,13 +361,18 @@ driver install and verification are all genuinely hands-off.
 
 ---
 
-## Interim mitigation (cheap, independent of Phase 2)
+## Interim mitigation (DONE)
 
-Until the VM path is the default, the host will keep leaking on every run.
-`run-tests.ts` already has a `runCleanup()` that calls
+Until the VM path is the default, the host keeps leaking on every run.
+`run-tests.ts` already had a `runCleanup()` calling
 `node/tests/cleanup.js` — but that releases *ports*, not the devnodes and
-ComDB claims they leave behind. A post-run `clean-ghostcom.ps1` call would
-stop the host re-accumulating 69 phantoms. Not yet done.
+ComDB claims they leave behind.
+
+`sweepLeakedDevnodes()` now runs after the summary and shells out to
+`clean-ghostcom.ps1 -Force -Uninstall`. Advisory only: it never fails the
+suite, because a leak is a tracked driver bug rather than a test result,
+and the sweep needs elevation a plain `bun run test` may not have. Set
+`GCOM_SKIP_DEVNODE_SWEEP` to disable.
 
 ---
 
@@ -202,11 +391,22 @@ stop the host re-accumulating 69 phantoms. Not yet done.
 
 ---
 
+## Settled (2026-08-03)
+
+1. **Scope of Phase 2** — build the missing pieces, not just cherry-pick.
+   Done; see the Phase 2 progress list.
+2. **Interim leak hook** — land it now, independently. Done.
+3. **One VM at a time** — requested explicitly. Done via `vm-guard.ps1`.
+
 ## Open questions for the user
 
-1. **Scope of Phase 2.** Cherry-pick the 75–80% as-is and keep a human in
-   the loop, or also build the missing pieces (items 1–5 above) so a run
-   is genuinely hands-off and CI-gateable? *Recommendation: build the
-   missing pieces — the gap is exactly "does a human have to watch it".*
-2. Should the interim `run-tests.ts` → `clean-ghostcom.ps1` hook land now,
-   independently? *Recommendation: yes, it's small and stops the bleeding.*
+1. **Merge `vm-test-automation` to master?** The blocking condition is
+   now satisfied — it runs hands-off, verified. The branch forks at
+   master's tip and fast-forwards cleanly. *Recommendation: merge.*
+2. **Triage `enumeration.test.ts` (2/5 failing in the VM).** Needs a
+   host-vs-VM comparison to tell environment from regression.
+3. `scripts/setup-test-vm.ps1` is now superseded by
+   `build-vm-image.ps1` + `new-test-vm.ps1` (it hardcodes `C:\HyperV`,
+   which does not exist on this host, and drives Windows Setup by hand).
+   Delete it, or keep it? *Recommendation: delete — two VM-creation
+   paths is how someone follows the wrong one.*

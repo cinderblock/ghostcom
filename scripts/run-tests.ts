@@ -330,7 +330,75 @@ function runCleanup() {
   settle("let PnP finish retiring the PDOs cleanup just released");
 }
 
+/**
+ * Sweep the phantom devnodes and ComDB claims the driver leaks.
+ *
+ * `runCleanup()` above releases *ports* — it does not remove the PnP
+ * child devnode each destroyed port leaves behind, and that devnode
+ * keeps the port's COM-number reservation forever. See ISSUES.md,
+ * "Destroying a port leaves its PnP devnode and ComDB claim behind".
+ *
+ * Without this, every host suite run permanently consumes COM numbers
+ * out of a 256-wide namespace. A single run of 69 ports on 2026-08-02
+ * left COM1–65 squatted and colliding with real CH340/FTDI adapters.
+ *
+ * Advisory: never fails the suite. A leak is a driver bug we already
+ * track, not a test result, and cleanup needs elevation that a plain
+ * `bun run test` may not have.
+ */
+function sweepLeakedDevnodes() {
+  if (process.platform !== "win32") return;
+  if (process.env.GCOM_SKIP_DEVNODE_SWEEP) return;
+
+  console.log("\n── sweeping leaked devnodes / COM claims ──");
+  const r = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-ExecutionPolicy", "Bypass",
+      "-File", path.join(ROOT, "scripts", "clean-ghostcom.ps1"),
+      "-Force",
+      "-Uninstall", // suppresses the "please file a bug" epilogue
+      "-Reason", "automatic post-suite sweep (scripts/run-tests.ts)",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 },
+  );
+
+  const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  if (r.error) {
+    console.warn(`  sweep could not run: ${r.error.message}`);
+    return;
+  }
+  /* "Nothing leaked" is the good path and needs no noise. Anything
+   * removed is worth surfacing — it means this run leaked. */
+  if (/Nothing leaked/i.test(out)) {
+    console.log("  nothing leaked.");
+    return;
+  }
+  const removed = out.match(/removed\s+:\s*(\d+)\s*\/\s*(\d+)/i);
+  const freed = out.match(/COM numbers freed:\s*(.+)/i);
+  if (removed) console.log(`  removed ${removed[1]}/${removed[2]} phantom devnode(s)`);
+  if (freed) console.log(`  freed: ${freed[1].trim()}`);
+  if (!removed && !freed) {
+    console.log(out.trim().split("\n").slice(-6).join("\n"));
+  }
+  if (r.status !== 0) {
+    console.warn(
+      `  sweep exited ${r.status} — run scripts/clean-ghostcom.ps1 -Report by hand ` +
+      `(needs an elevated shell).`,
+    );
+  }
+}
+
 function generateReport() {
+  /* In the VM the report is pointless: the allure CLI usually isn't
+   * installed there, nothing serves allure-report/, and the host
+   * regenerates from the copied-back allure-results/ anyway. Skipping
+   * saves up to 60s of timeout per in-VM run. */
+  if (process.env.GCOM_SKIP_ALLURE_REPORT) {
+    console.log("\n── skipping allure report (GCOM_SKIP_ALLURE_REPORT) ──");
+    return;
+  }
   console.log("\n── generating allure report ──");
   const r = run("bun", ["run", "scripts/generate-allure-report.ts"], {
     stdio: "inherit",
@@ -690,6 +758,8 @@ if (leakReport.length > 0) {
   }
 }
 console.log(`results written to: ${RESULTS_DIR}`);
+
+sweepLeakedDevnodes();
 
 // ── Always generate Allure report ───────────────────────────────
 // The "Allure Server" scheduled task is already serving allure-report/
