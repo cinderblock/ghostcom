@@ -612,3 +612,16 @@ where a driver that fails to complete or cancel a request would hang.
 - Don't add a stream redirect and assume a stderr failure is fixed.
   Under `ErrorActionPreference='Stop'` the error is raised on the write,
   before redirection matters.
+
+## Update 2026-10-03 — host disk cleanup
+
+`GhostCOM-Test` and its four checkpoints were deleted (74.8 GB;
+`Remove-VM` merged the chain into one 25 GB vhdx, which was then removed
+with the VM folder). The stale `layer-repo-f51a3519c812` (old `bun.lock`
+hash) went too. Still on the host: the golden image,
+`layer-deps-507a2b970994`, and `layer-repo-6ebd98b173b1` (matches the
+current `bun.lock`). No VMs exist now; `run-tests-in-vm.ps1 -Ephemeral`
+needs none, and `new-test-vm.ps1` recreates the persistent one in seconds.
+
+(The "Final state" / "Layer images on this host" sections above appear
+twice in this file — a merge artifact, left as-is.)

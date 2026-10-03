@@ -1,8 +1,12 @@
 # Driver test VM: reproducible Hyper-V rig
 
 **Status:** Built and in use. The golden image
-(`ghostcom-base-10.0.26100.1742.1742.vhdx`) exists on this host and
-`GhostCOM-Test` runs as a differencing child of it.
+(`ghostcom-base-10.0.26100.1742.1742.vhdx`) exists on this host.
+
+**2026-10-03:** the persistent `GhostCOM-Test` VM and its four checkpoints
+(74.8 GB) were deleted during a disk cleanup; the ephemeral path
+(`run-tests-in-vm.ps1 -Ephemeral`) is the validated one and needs no
+persistent VM. To get the persistent VM back: `.\scripts\new-test-vm.ps1`.
 
 Adopted onto master via the `vm-test-automation` branch on 2026-08-03,
 which added the pieces this rig was missing: `run-tests-in-vm.ps1`, the
