@@ -61,6 +61,15 @@ Each top-level package is independently buildable; `cd node && bun run
 build` works standalone.
 
 ### Signing
+- The self-signing in `scripts/build-driver.ps1` is test-mode dev signing only. It is
+  not, and will never become, the production path; keep the two distinct in docs.
+- Production signing runs only in CI, with keys delivered over the network from a
+  cloud HSM (see `docs/CODE-SIGNING.md`; shared with ThisIsFine). Never propose a
+  local signing device, or production keys on a workstation, as a fix.
+- Don't claim releases are signed until a CI job actually signs them.
+- If `bun run build:driver` fails with "A drive with the name 'Cert' does not
+  exist", run `powershell -ExecutionPolicy Bypass -File scripts\build-driver.ps1`
+  directly (ISSUES.md, Build & Deploy).
 - Test cert name: `NodeNullTest` (or `GhostCOMTestCert` from build script)
 - Test signing must be enabled: `bcdedit /set testsigning on`
 - Secure Boot must be OFF for test signing

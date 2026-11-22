@@ -235,6 +235,24 @@
   direct FFI call works. The `serialport` library also uses sharing flags and opens
   successfully.
 
+- [ ] **`bun run build:driver` fails at the test-signing step**: the driver
+  compiles, then signing dies with:
+
+  ```
+  Get-ChildItem : Cannot find drive. A drive with the name 'Cert' does not exist.
+    at scripts/build-driver.ps1:173
+  ```
+
+  The test certificates are present (`GhostCOMTestCert`, `NodeNullTest` in
+  `Cert:\CurrentUser\My`), and the `Cert:` drive resolves when the script is run
+  directly from pwsh 7 or Windows PowerShell 5.1, including via
+  `powershell -ExecutionPolicy Bypass -File scripts\build-driver.ps1`, which
+  completes compile, sign and catalog. Only the Bun-spawned run fails.
+  **Repro**: `bun run build:driver` on a machine with the test certs installed.
+  **Why it matters**: it looks like a missing-certificate problem and invites
+  regenerating certificates that are fine. Workaround in the README's build
+  commands.
+
 ## Bun Test Runner
 
 - [ ] **Parallel test execution conflicts**: `bun test node/tests/` runs both test files
