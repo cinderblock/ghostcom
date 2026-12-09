@@ -10,12 +10,21 @@ use std::mem;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::Status;
 use napi_derive::napi;
 
 use crate::error::SendHandle;
 use crate::ioctl::*;
 use crate::overlapped::{device_ioctl_overlapped, OverlappedEvent, StopEvent, WaitOutcome};
+
+/// Threadsafe function delivering signal snapshots to JavaScript.
+///
+/// `CalleeHandled = false` (napi v2's `ErrorStrategy::Fatal`): the JS
+/// callback receives `(RawSignalState)` directly, with no leading error
+/// argument, and an exception thrown by the callback is fatal (it surfaces
+/// as an uncaught exception).
+pub type SignalTsfn = ThreadsafeFunction<RawSignalStateJs, (), RawSignalStateJs, Status, false>;
 
 /// Raw signal state object passed to JavaScript.
 ///
@@ -86,14 +95,11 @@ impl SignalWatcher {
     /// `callback` is a ThreadsafeFunction that will be called on the
     /// JS event loop thread whenever a signal changes.
     ///
-    /// Using `ErrorStrategy::Fatal`: the JS callback receives `(RawSignalState)`
-    /// directly instead of the `(null, RawSignalState)` that `CalleeHandled`
-    /// would produce. With `CalleeHandled` the TypeScript callback's first
-    /// argument would be `null` and the signal state silently discarded.
-    pub fn start(
-        handle: SendHandle,
-        callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-    ) -> napi::Result<Self> {
+    /// Not callee-handled: the JS callback receives `(RawSignalState)`
+    /// directly instead of the `(null, RawSignalState)` that a callee-handled
+    /// function would produce. With callee-handled the TypeScript callback's
+    /// first argument would be `null` and the signal state silently discarded.
+    pub fn start(handle: SendHandle, callback: SignalTsfn) -> napi::Result<Self> {
         let stop = Arc::new(StopEvent::new()?);
         let thread_stop = stop.clone();
 
@@ -125,11 +131,7 @@ impl SignalWatcher {
     }
 
     /// The thread's main loop.
-    fn thread_main(
-        handle: SendHandle,
-        callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-        stop: &StopEvent,
-    ) {
+    fn thread_main(handle: SendHandle, callback: SignalTsfn, stop: &StopEvent) {
         let mut overlapped = match OverlappedEvent::new() {
             Ok(o) => o,
             Err(e) => {
@@ -174,7 +176,7 @@ impl SignalWatcher {
                 Ok(bytes) => {
                     if bytes as usize >= mem::size_of::<GcomSignalState>() {
                         let js_state = RawSignalStateJs::from(&signal_state);
-                        // ErrorStrategy::Fatal: call takes value directly.
+                        // Not callee-handled: call takes the value directly.
                         callback.call(js_state, ThreadsafeFunctionCallMode::NonBlocking);
                     }
                 }
