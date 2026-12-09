@@ -192,6 +192,21 @@
   hang if no signal change arrived. Fixed: `stop()` now calls `cancel_io(handle)`
   first.
 
+- [x] **Stopping the signal watcher or reader could still hang (race)**: the
+  `cancel_io()` fix above left a window. If the thread issued its next IOCTL or
+  read just after the cancel, nothing completed it, so `join()` blocked the JS
+  thread for good. CI hung on 2 of 3 runs, after a test passed; bun's own test
+  timeout couldn't fire. Fixed: each thread waits on its overlapped event and a
+  manual-reset stop event together, and cancels its own operation on stop.
+
+- [ ] **Signal changes with no pending waiter are lost**: `GcomSignalChanged`
+  (`driver/src/portpair.c`) clears the delivered `ChangedMask` bits even when
+  `SignalWaitQueue` had no request to complete. A change that lands between two
+  `IOCTL_GCOM_WAIT_SIGNAL_CHANGE` requests (for example while the watcher thread
+  is calling back into JS) is never reported. To reproduce: change DTR twice
+  quickly from the COM side; the companion can see only one event. Why it
+  matters: a missed COM_CLOSE or baud change leaves the companion's view wrong.
+
 ## Write Path
 
 - [x] **Partial writes silently truncated data**: `GcomRingWrite` can write fewer
