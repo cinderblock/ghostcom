@@ -132,4 +132,9 @@ jobs:
           Get-PnpDevice | Where-Object FriendlyName -match GhostCOM | Format-Table Status, InstanceId, FriendlyName -AutoSize
           node -e "if (!require('./addon/ghostcom.node').isDriverAvailable()) throw new Error('addon cannot reach the driver')"
       - run: bun install
+      # NonInteractive: under the default pwsh shell a Ctrl+Break during the
+      # test dropped PowerShell into its debugger ("Entering debug mode"),
+      # which waited on stdin until the job timed out.
       - run: bun test tests/e2e.test.ts --timeout 30000
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 10
