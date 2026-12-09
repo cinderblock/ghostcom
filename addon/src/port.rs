@@ -107,7 +107,7 @@ impl NativePort {
     /// wraps as a `Duplex`.
     #[napi]
     pub fn create_stream(&mut self) -> Result<PortStreamNative> {
-        Ok(PortStreamNative::new(self.handle))
+        PortStreamNative::new(self.handle)
     }
 
     /// Start signal change notifications.
@@ -136,7 +136,7 @@ impl NativePort {
             },
         )?;
 
-        self.signal_watcher = Some(SignalWatcher::start(self.handle, tsfn));
+        self.signal_watcher = Some(SignalWatcher::start(self.handle, tsfn)?);
         Ok(())
     }
 
