@@ -3,7 +3,12 @@
 # The Windows SDK and CRT lib paths come from xwin.
 [target.x86_64-pc-windows-msvc]
 linker = "C:/Users/test/.rustup/toolchains/stable-x86_64-pc-windows-msvc/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+#
+# crt-static links the C runtime into ghostcom.node, so it loads on machines
+# without the Visual C++ redistributable (VCRUNTIME140.dll). About +92 KiB.
+# CI sets the same flag in RUSTFLAGS, which replaces this list.
 rustflags = [
+  "-C", "target-feature=+crt-static",
   "-L", "native=C:/winsdk/sdk/lib/um/x86_64",
   "-L", "native=C:/winsdk/crt/lib/x86_64",
   "-L", "native=C:/winsdk/sdk/lib/ucrt/x86_64",

@@ -7,8 +7,59 @@
 use std::mem;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject};
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+/// Tells an I/O thread to stop.
+///
+/// A manual-reset event rather than a flag plus `CancelIoEx`: once set it
+/// stays set, so a thread that starts a new wait after `set()` still sees
+/// it. With the flag, a thread that issued its next I/O just after the
+/// cancel waited forever, and so did whoever joined it.
+pub struct StopEvent(HANDLE);
+
+// The event handle is only used through thread-safe Win32 calls.
+unsafe impl Send for StopEvent {}
+unsafe impl Sync for StopEvent {}
+
+impl StopEvent {
+    pub fn new() -> napi::Result<Self> {
+        let event = unsafe {
+            CreateEventW(None, true, false, None)
+                .map_err(|e| crate::error::win_err("CreateEvent (stop)", e))?
+        };
+        Ok(Self(event))
+    }
+
+    pub fn set(&self) {
+        unsafe {
+            SetEvent(self.0).expect("SetEvent on a live stop event");
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// How a wait on a pending overlapped operation ended.
+pub enum WaitOutcome {
+    /// The operation completed; read its result with `get_result`.
+    Completed,
+    /// Stop was requested. The operation was cancelled and has finished,
+    /// so its OVERLAPPED and buffer are free.
+    Stopped,
+}
 
 /// An OVERLAPPED structure with an owned event handle.
 ///
@@ -64,7 +115,7 @@ impl OverlappedEvent {
 
     /// Wait indefinitely for the overlapped operation to complete.
     pub fn wait_infinite(&self) -> napi::Result<()> {
-        let result = unsafe { WaitForSingleObject(self.event, u32::MAX) };
+        let result = unsafe { WaitForSingleObject(self.event, INFINITE) };
         if result != WAIT_OBJECT_0 {
             return Err(napi::Error::new(
                 napi::Status::GenericFailure,
@@ -72,6 +123,27 @@ impl OverlappedEvent {
             ));
         }
         Ok(())
+    }
+
+    /// Wait for the pending operation on `handle` to complete, or for
+    /// `stop`. On stop, cancel this operation and wait for it to finish:
+    /// the kernel writes to the OVERLAPPED and the buffer until then.
+    pub fn wait_or_stop(&mut self, handle: HANDLE, stop: &StopEvent) -> WaitOutcome {
+        let result = unsafe { WaitForMultipleObjects(&[self.event, stop.0], false, INFINITE) };
+        if result == WAIT_OBJECT_0 {
+            return WaitOutcome::Completed;
+        }
+        if result.0 != WAIT_OBJECT_0.0 + 1 {
+            eprintln!("ghostcom: WaitForMultipleObjects returned {result:?}; stopping this thread");
+        }
+        unsafe {
+            let _ = CancelIoEx(handle, Some(&self.overlapped));
+            let mut bytes = 0u32;
+            // Fails with ERROR_OPERATION_ABORTED when the cancel won; either
+            // way the operation is done once this returns.
+            let _ = GetOverlappedResult(handle, &self.overlapped, &mut bytes, true);
+        }
+        WaitOutcome::Stopped
     }
 
     /// Get the result of the completed overlapped operation.
@@ -262,15 +334,4 @@ pub unsafe fn device_ioctl_overlapped(
         Err(e) if e.code() == ERROR_IO_PENDING.into() => Ok(()), // Pending — wait on event
         Err(e) => Err(crate::error::win_err("DeviceIoControl (overlapped)", e)),
     }
-}
-
-/// Cancel all pending overlapped I/O on a handle.
-pub fn cancel_io(handle: HANDLE) -> napi::Result<()> {
-    use windows::Win32::System::IO::CancelIoEx;
-
-    unsafe {
-        // CancelIoEx with NULL overlapped cancels all pending I/O.
-        let _ = CancelIoEx(handle, None);
-    }
-    Ok(())
 }

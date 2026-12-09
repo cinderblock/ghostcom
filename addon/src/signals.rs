@@ -7,7 +7,6 @@
 //! deliver the signal state snapshot to the JavaScript event loop.
 
 use std::mem;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -16,7 +15,7 @@ use napi_derive::napi;
 
 use crate::error::SendHandle;
 use crate::ioctl::*;
-use crate::overlapped::{cancel_io, device_ioctl_overlapped, OverlappedEvent};
+use crate::overlapped::{device_ioctl_overlapped, OverlappedEvent, StopEvent, WaitOutcome};
 
 /// Raw signal state object passed to JavaScript.
 ///
@@ -74,9 +73,7 @@ impl From<&GcomSignalState> for RawSignalStateJs {
 
 /// Managed signal notification thread.
 pub struct SignalWatcher {
-    /// Handle copy used solely for CancelIoEx on shutdown.
-    handle: SendHandle,
-    shutdown: Arc<AtomicBool>,
+    stop: Arc<StopEvent>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -96,33 +93,32 @@ impl SignalWatcher {
     pub fn start(
         handle: SendHandle,
         callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-    ) -> Self {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_clone = shutdown.clone();
+    ) -> napi::Result<Self> {
+        let stop = Arc::new(StopEvent::new()?);
+        let thread_stop = stop.clone();
 
         let thread = thread::Builder::new()
             .name("gcom-signal-watcher".into())
             .spawn(move || {
-                Self::thread_main(handle, callback, shutdown_clone);
+                Self::thread_main(handle, callback, &thread_stop);
             })
-            .expect("failed to spawn signal watcher thread");
+            .map_err(|e| {
+                napi::Error::new(
+                    napi::Status::GenericFailure,
+                    format!("Failed to spawn signal watcher thread: {e}"),
+                )
+            })?;
 
-        Self {
-            handle,
-            shutdown,
+        Ok(Self {
+            stop,
             thread: Some(thread),
-        }
+        })
     }
 
-    /// Signal the thread to shut down and wait for it to exit.
+    /// Tell the thread to stop and wait for it to exit. The thread cancels
+    /// its own pending IOCTL when it sees the stop event.
     pub fn stop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-
-        // Cancel the pending overlapped IOCTL so the thread's
-        // wait_infinite() unblocks immediately. Without this the thread
-        // would block until the next signal change (possibly never).
-        let _ = cancel_io(self.handle.raw());
-
+        self.stop.set();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -132,7 +128,7 @@ impl SignalWatcher {
     fn thread_main(
         handle: SendHandle,
         callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-        shutdown: Arc<AtomicBool>,
+        stop: &StopEvent,
     ) {
         let mut overlapped = match OverlappedEvent::new() {
             Ok(o) => o,
@@ -142,11 +138,7 @@ impl SignalWatcher {
             }
         };
 
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-
+        while !stop.is_set() {
             let mut signal_state = GcomSignalState::default();
 
             // Issue the overlapped WAIT_SIGNAL_CHANGE IOCTL.
@@ -163,7 +155,7 @@ impl SignalWatcher {
             };
 
             if let Err(e) = ioctl_result {
-                if shutdown.load(Ordering::Acquire) {
+                if stop.is_set() {
                     break;
                 }
                 eprintln!("ghostcom: signal watcher IOCTL failed: {e}");
@@ -171,18 +163,13 @@ impl SignalWatcher {
                 continue;
             }
 
-            // Wait for the IOCTL to complete (blocks this thread).
-            match overlapped.wait_infinite() {
-                Ok(()) => {}
-                Err(_) => {
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                    continue;
-                }
+            // Wait for a signal change, or for stop. On stop the IOCTL is
+            // cancelled and finished before we return, so `signal_state`
+            // (which the driver writes into) can go out of scope safely.
+            if let WaitOutcome::Stopped = overlapped.wait_or_stop(handle.raw(), stop) {
+                break;
             }
 
-            // Get the result (byte count).
             match overlapped.get_result(handle.raw()) {
                 Ok(bytes) => {
                     if bytes as usize >= mem::size_of::<GcomSignalState>() {
@@ -191,11 +178,11 @@ impl SignalWatcher {
                         callback.call(js_state, ThreadsafeFunctionCallMode::NonBlocking);
                     }
                 }
-                Err(_) => {
-                    if shutdown.load(Ordering::Acquire) {
+                Err(e) => {
+                    if stop.is_set() {
                         break;
                     }
-                    continue;
+                    eprintln!("ghostcom: signal watcher IOCTL result: {e}");
                 }
             }
         }

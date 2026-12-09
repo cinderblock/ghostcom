@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_OPERATION_ABORTED};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 
 use crate::error::SendHandle;
-use crate::overlapped::{cancel_io, OverlappedEvent};
+use crate::overlapped::{OverlappedEvent, StopEvent, WaitOutcome};
 
 /// Read buffer size — matches the driver's ring buffer default.
 const READ_BUF_SIZE: usize = 64 * 1024;
@@ -39,7 +39,7 @@ const READ_BUF_SIZE: usize = 64 * 1024;
 #[napi]
 pub struct PortStreamNative {
     handle: SendHandle,
-    shutdown: Arc<AtomicBool>,
+    stop: Arc<StopEvent>,
     paused: Arc<AtomicBool>,
     read_thread: Option<JoinHandle<()>>,
     // Store tsfn references so we can abort them on shutdown.
@@ -51,15 +51,15 @@ pub struct PortStreamNative {
 
 impl PortStreamNative {
     /// Create a new native stream for the given companion device handle.
-    pub fn new(handle: SendHandle) -> Self {
-        Self {
+    pub fn new(handle: SendHandle) -> napi::Result<Self> {
+        Ok(Self {
             handle,
-            shutdown: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(StopEvent::new()?),
             paused: Arc::new(AtomicBool::new(false)),
             read_thread: None,
             data_tsfn: None,
             error_tsfn: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 }
 
@@ -77,7 +77,7 @@ impl PortStreamNative {
             callback.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))?;
 
         let handle = self.handle;
-        let shutdown = self.shutdown.clone();
+        let stop = self.stop.clone();
         let paused = self.paused.clone();
         let tsfn_clone = tsfn.clone();
         let error_tsfn = self.error_tsfn.clone();
@@ -85,7 +85,7 @@ impl PortStreamNative {
         let read_thread = thread::Builder::new()
             .name("gcom-reader".into())
             .spawn(move || {
-                Self::read_thread_main(handle, tsfn_clone, error_tsfn, shutdown, paused);
+                Self::read_thread_main(handle, tsfn_clone, error_tsfn, &stop, paused);
             })
             .map_err(|e| {
                 napi::Error::new(
@@ -178,10 +178,8 @@ impl PortStreamNative {
     /// Shut down the stream: cancel pending I/O, join threads.
     #[napi]
     pub fn shutdown(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-
-        // Cancel pending I/O so the read thread unblocks.
-        let _ = cancel_io(self.handle.raw());
+        // The read thread cancels its own pending read when it sees this.
+        self.stop.set();
 
         // Join the read thread.
         if let Some(thread) = self.read_thread.take() {
@@ -202,7 +200,7 @@ impl PortStreamNative {
         handle: SendHandle,
         tsfn: ThreadsafeFunction<Buffer, ErrorStrategy::Fatal>,
         error_tsfn: Arc<Mutex<Option<ThreadsafeFunction<String, ErrorStrategy::Fatal>>>>,
-        shutdown: Arc<AtomicBool>,
+        stop: &StopEvent,
         paused: Arc<AtomicBool>,
     ) {
         let mut overlapped = match OverlappedEvent::new() {
@@ -215,14 +213,10 @@ impl PortStreamNative {
 
         let mut buffer = vec![0u8; READ_BUF_SIZE];
 
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-
+        while !stop.is_set() {
             // If paused (backpressure), spin-wait with a brief sleep.
             while paused.load(Ordering::Acquire) {
-                if shutdown.load(Ordering::Acquire) {
+                if stop.is_set() {
                     return;
                 }
                 thread::sleep(std::time::Duration::from_millis(1));
@@ -250,19 +244,16 @@ impl PortStreamNative {
                     // Completed synchronously — data is ready.
                 }
                 Err(e) if e.code() == ERROR_IO_PENDING.into() => {
-                    // Pending — wait for completion.
-                    match overlapped.wait_infinite() {
-                        Ok(()) => match overlapped.get_result(handle.raw()) {
-                            Ok(n) => bytes_read = n,
-                            Err(_) => {
-                                if shutdown.load(Ordering::Acquire) {
-                                    break;
-                                }
-                                continue;
-                            }
-                        },
+                    // Pending — wait for completion or stop. On stop the read
+                    // is cancelled and finished before we return, so
+                    // `buffer` is no longer being written to.
+                    if let WaitOutcome::Stopped = overlapped.wait_or_stop(handle.raw(), stop) {
+                        break;
+                    }
+                    match overlapped.get_result(handle.raw()) {
+                        Ok(n) => bytes_read = n,
                         Err(_) => {
-                            if shutdown.load(Ordering::Acquire) {
+                            if stop.is_set() {
                                 break;
                             }
                             continue;
@@ -270,7 +261,7 @@ impl PortStreamNative {
                     }
                 }
                 Err(e) => {
-                    if shutdown.load(Ordering::Acquire) {
+                    if stop.is_set() {
                         break;
                     }
                     if e.code() == ERROR_OPERATION_ABORTED.into() {
