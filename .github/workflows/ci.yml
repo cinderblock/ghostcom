@@ -64,6 +64,13 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
+      # The hosted image has the Windows SDK but not the WDK (ntddk.h, KMDF,
+      # Inf2Cat). Match the project's WDKVersion (driver/ghostcom.vcxproj).
+      - name: Install the WDK
+        shell: pwsh
+        run: |
+          winget install --id Microsoft.WindowsWDK.10.0.26100 --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h")) { throw 'WDK headers missing after install' }
       # Signs with a fresh GhostCOMTestCert made on this throwaway runner. The
       # public half goes with the build so the test VM can trust it.
       - run: ./scripts/build-driver.ps1 -Configuration Release -Platform x64
