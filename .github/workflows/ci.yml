@@ -135,6 +135,11 @@ jobs:
       # NonInteractive: under the default pwsh shell a Ctrl+Break during the
       # test dropped PowerShell into its debugger ("Entering debug mode"),
       # which waited on stdin until the job timed out.
+      - name: DEBUG close/reopen alone
+        run: bun test tests/e2e.test.ts --timeout 30000 -t "close/reopen"
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 3
+        continue-on-error: true
       - run: bun test tests/e2e.test.ts --timeout 30000
         shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
         timeout-minutes: 10
