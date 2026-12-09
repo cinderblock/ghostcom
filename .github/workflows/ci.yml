@@ -51,3 +51,77 @@ jobs:
         run: |
           node -e "const m = require('./addon/ghostcom.node'); for (const f of ['createPort', 'openPort', 'isDriverAvailable']) if (typeof m[f] !== 'function') throw new Error('missing ' + f)"
           node --input-type=module -e "const m = await import('./dist/index.js'); if (typeof m.createPort !== 'function') throw new Error('missing createPort')"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: addon
+          path: |
+            addon/ghostcom.node
+            dist/
+          if-no-files-found: error
+
+  driver:
+    name: Driver build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      # Signs with a fresh GhostCOMTestCert made on this throwaway runner. The
+      # public half goes with the build so the test VM can trust it.
+      - run: ./scripts/build-driver.ps1 -Configuration Release -Platform x64
+        shell: pwsh
+      - name: Check the signatures and export the test cert
+        shell: pwsh
+        run: |
+          $out = 'driver/build/x64/Release'
+          foreach ($f in 'ghostcom.sys', 'ghostcom.cat') {
+            $sig = Get-AuthenticodeSignature (Join-Path $out $f)
+            if ($sig.SignerCertificate.Subject -ne 'CN=GhostCOMTestCert') { throw "$f is not signed by GhostCOMTestCert ($($sig.Status))" }
+          }
+          $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=GhostCOMTestCert' | Select-Object -First 1
+          Export-Certificate -Cert $cert -FilePath (Join-Path $out 'GhostCOMTestCert.cer') | Out-Null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: driver
+          path: |
+            driver/build/x64/Release/ghostcom.sys
+            driver/build/x64/Release/ghostcom.inf
+            driver/build/x64/Release/ghostcom.cat
+            driver/build/x64/Release/GhostCOMTestCert.cer
+          if-no-files-found: error
+
+  # Installs the driver in a throwaway Hyper-V VM on blackhole (test-signing
+  # on, reset from a golden image every job; see cinderblock/ops
+  # plans/blackhole-windows-ci-vm.md). Fork PRs never get here: the repo
+  # requires approval for outside contributors, and this `if` skips them.
+  driver-tests:
+    name: Driver tests
+    needs: [addon, driver]
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, windows, x64, testsigning]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: addon
+      - uses: actions/download-artifact@v8
+        with:
+          name: driver
+          path: driver/build/x64/Release
+      - name: Trust the build's test cert
+        shell: pwsh
+        run: |
+          $cer = 'driver/build/x64/Release/GhostCOMTestCert.cer'
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+      - name: Install the driver
+        shell: pwsh
+        run: ./scripts/install-driver.ps1
+      - name: Driver is loaded
+        shell: pwsh
+        run: |
+          sc.exe query GhostCOM
+          if ((Get-Service GhostCOM).Status -ne 'Running') { throw 'GhostCOM service is not running' }
+          Get-PnpDevice | Where-Object FriendlyName -match GhostCOM | Format-Table Status, InstanceId, FriendlyName -AutoSize
+          node -e "if (!require('./addon/ghostcom.node').isDriverAvailable()) throw new Error('addon cannot reach the driver')"
+      - run: bun install
+      - run: bun test tests/e2e.test.ts --timeout 30000
