@@ -29,9 +29,10 @@ jobs:
     runs-on: windows-latest
     env:
       # .cargo/config.toml points the linker and lib paths at one xwin machine
-      # (C:/Users/test, C:/winsdk). Use the runner's MSVC toolchain instead.
+      # (C:/Users/test, C:/winsdk). Use the runner's MSVC toolchain instead,
+      # keeping its static C runtime (no VCRUNTIME140.dll needed).
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
-      RUSTFLAGS: ""
+      RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
