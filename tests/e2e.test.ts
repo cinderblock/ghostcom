@@ -139,7 +139,6 @@ interface NativeAddon {
 
 // ── Test suite ───────────────────────────────────────────────────────────────
 
-function dbg(m: string) { process.stderr.write(`[dbg ${new Date().toISOString()}] ${m}\n`); }
 function sleep(ms: number) { return new Promise<void>(r => setTimeout(r, ms)); }
 
 describe("GhostCOM — full end-to-end bidirectional", () => {
@@ -230,24 +229,16 @@ describe("GhostCOM — full end-to-end bidirectional", () => {
   afterEach(async () => {
     if (!addonAvailable) return;
 
-    dbg("afterEach: CloseHandle");
     if (hCom) { CloseHandle(hCom); hCom = null; }
-    dbg("afterEach: closed");
     await sleep(50);
 
-    dbg("afterEach: shutdownSignals");
     try { nativePort.shutdownSignals(); } catch { /* ignore */ }
-    dbg("afterEach: stream.shutdown");
     try { nativeStream.shutdown(); }      catch { /* ignore */ }
-    dbg("afterEach: port.close");
     try { nativePort.close(); }           catch { /* ignore */ }
-    dbg("afterEach: closed companion");
     await sleep(50);
 
     if (companionIndex >= 0) {
-      dbg("afterEach: destroyPort");
       try { native.destroyPort(companionIndex); } catch { /* ignore */ }
-      dbg("afterEach: destroyed");
       companionIndex = -1;
     }
     // Driver Verifier slows teardown — give the driver time to finalize
@@ -383,19 +374,14 @@ describe("GhostCOM — full end-to-end bidirectional", () => {
     const GCOM_CHANGED_COM_CLOSE = 0x0200;
     signalsReceived.length = 0;
 
-    dbg("t5: CloseHandle");
     // Close the COM side — should trigger COM_CLOSE signal
     CloseHandle(hCom!);
-    dbg("t5: closed");
     hCom = null;
     await sleep(200);
 
-    dbg("t5: CreateFileW");
     // Reopen — should trigger COM_OPEN signal
     hCom = CreateFileW(enc16(`\\\\.\\COM${portNumber}`), 0xC0000000, 3, null, 3, 0x40000000, null);
-    dbg(`t5: reopened err=${GetLastError()} signals=${JSON.stringify(signalsReceived)}`);
     await sleep(300);
-    dbg(`t5: after sleep signals=${JSON.stringify(signalsReceived)}`);
 
     // Both signals must fire.
     const closeIdx = signalsReceived.findIndex(s => (s.changedMask & GCOM_CHANGED_COM_CLOSE) !== 0);
