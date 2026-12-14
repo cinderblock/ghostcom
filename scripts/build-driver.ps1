@@ -51,13 +51,19 @@ if ($Platform -eq "ARM64") {
         throw "WDK ARM64 libraries not found at $wdkArm64. Install the WDK's ARM64 components."
     }
 
-    $msvcRoot = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*" -Directory -ErrorAction SilentlyContinue
+    # The vcxproj pins PlatformToolset v143 (MSVC 14.3x/14.4x), so the
+    # ARM64 tools must be that version, in whichever Visual Studio is
+    # installed (2022, or 18 with v143 as a side-by-side component).
+    $vsWherePre = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vsPaths = @(& $vsWherePre -all -products * -property installationPath 2>$null)
     $hasArm64Toolset = $false
-    foreach ($v in $msvcRoot) {
-        if (Test-Path (Join-Path $v.FullName "bin\Hostx64\arm64\cl.exe")) { $hasArm64Toolset = $true; break }
+    foreach ($p in $vsPaths) {
+        if (Get-ChildItem "$p\VC\Tools\MSVC\14.[34]*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue) {
+            $hasArm64Toolset = $true; break
+        }
     }
     if (-not $hasArm64Toolset) {
-        throw "MSVC ARM64 cross toolset not found. Install the Visual Studio component 'MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools'."
+        throw "MSVC v143 ARM64 cross toolset not found in: $($vsPaths -join ', '). Install 'MSVC v143 ARM64/ARM64EC build tools' (VS 2022: Microsoft.VisualStudio.Component.VC.Tools.ARM64; VS 18: Microsoft.VisualStudio.Component.VC.14.44.17.14.ARM64)."
     }
 }
 

@@ -1015,9 +1015,11 @@ to stay clickable.
   base's empty `files`.
 
 ### Gotchas hit
-- **Don't drop the `.node` rename from `build:addon`.** napi emits
-  `ghostcom.win32-x64-msvc.node`; both `ts/control.ts` and `ts/port.ts`
-  do `require("../addon/ghostcom.node")`. The copy step is load-bearing.
+- ~~**Don't drop the `.node` rename from `build:addon`.**~~ Obsolete
+  2026-12-14: napi CLI v3 emits `ghostcom.node` directly (the suffixed
+  `ghostcom.win32-x64-msvc.node` needs `--platform`), so the copy step
+  went, and CI's "expected binary" check had to follow. Both
+  `ts/control.ts` and `ts/port.ts` still `require("../addon/ghostcom.node")`.
 - **`.gitignore` had to be merged, not replaced** — a wholesale swap
   would have dropped the `.claude/*` re-include rules, the Allure
   entries, `.cargo/config.toml`, and `bun.lock`.

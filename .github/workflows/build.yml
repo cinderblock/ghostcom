@@ -84,10 +84,8 @@ jobs:
         include:
           - arch: x64
             target: x86_64-pc-windows-msvc
-            node_file: ghostcom.win32-x64-msvc.node
           - arch: arm64
             target: aarch64-pc-windows-msvc
-            node_file: ghostcom.win32-arm64-msvc.node
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -105,19 +103,22 @@ jobs:
       # ARM64 is cross-compiled from an x64 runner, so the MSVC ARM64
       # linker must be present. Recent windows runner images ship it,
       # but that is an image detail we don't control — check, and add
-      # the component only if it is genuinely missing.
+      # the component only if it is genuinely missing. Find Visual Studio
+      # with vswhere: the image's VS version (2022, 18, ...) changes.
       - name: Ensure MSVC ARM64 toolset
         if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
-          $found = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          if (-not $vsPath) { throw 'vswhere found no Visual Studio installation' }
+          $found = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\link.exe" -ErrorAction SilentlyContinue
           if ($found) {
               Write-Host "ARM64 toolset present: $($found[0].FullName)"
               exit 0
           }
-          Write-Host "ARM64 toolset missing — installing via VS Installer (slow)..."
+          Write-Host "ARM64 toolset missing in $vsPath — installing via VS Installer (slow)..."
           $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
-          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $p = Start-Process -FilePath $vsInstaller -Wait -PassThru -NoNewWindow -ArgumentList @(
               "modify", "--installPath", "`"$vsPath`"",
               "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
@@ -141,9 +142,9 @@ jobs:
       - name: Install JS deps
         run: bun install
 
-      # napi emits ghostcom.<platform>-<arch>-msvc.node. The x64 build
-      # additionally gets copied to the plain ghostcom.node that
-      # ts/control.ts and ts/port.ts require() — see node/package.json.
+      # napi CLI v3 emits addon/ghostcom.node, the name ts/control.ts and
+      # ts/port.ts require(), for every target; the artifact name carries
+      # the architecture.
       - name: Build addon (release, ${{ matrix.target }})
         working-directory: node
         run: bunx napi build --manifest-path addon/Cargo.toml --release --target ${{ matrix.target }} -o addon
@@ -157,7 +158,7 @@ jobs:
       - name: Verify the expected binary exists
         shell: pwsh
         run: |
-          $f = "node/addon/${{ matrix.node_file }}"
+          $f = "node/addon/ghostcom.node"
           if (-not (Test-Path $f)) {
               Get-ChildItem node/addon -Filter *.node | ForEach-Object { Write-Host "found: $($_.Name)" }
               throw "Expected $f was not produced"
@@ -171,7 +172,7 @@ jobs:
           # name. Artifacts are already scoped to a single workflow run.
           name: ghostcom-addon-${{ matrix.arch }}
           path: |
-            node/addon/${{ matrix.node_file }}
+            node/addon/ghostcom.node
             node/addon/index.d.ts
             node/dist/
           if-no-files-found: error
@@ -507,29 +508,40 @@ jobs:
           }
           Write-Host "WDK $env:WDK_VERSION + KMDF 1.33 verified for $arch."
 
-      # Cross-compiling the driver to ARM64 needs the MSVC ARM64
-      # toolset. build-driver.ps1 preflights this and fails with a
-      # precise message, but installing it here keeps the job green on
-      # images that don't ship it.
-      - name: Ensure MSVC ARM64 toolset
+      # Cross-compiling the driver to ARM64 needs the MSVC ARM64 tools
+      # for the toolset the vcxproj pins (v143, MSVC 14.3x/14.4x).
+      # build-driver.ps1 preflights this and fails with a precise
+      # message; installing it here keeps the job green on images that
+      # don't ship it. VS 2022 calls that component VC.Tools.ARM64; VS 18
+      # (windows-2025-vs2026, today's windows-latest) carries v143 only
+      # as a versioned side-by-side component, x64 by default.
+      - name: Ensure MSVC v143 ARM64 toolset
         if: matrix.platform == 'ARM64'
         shell: pwsh
         run: |
-          $found = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $vsMajor = [int](& $vswhere -latest -products * -property installationVersion).Split('.')[0]
+          if (-not $vsPath) { throw 'vswhere found no Visual Studio installation' }
+          $found = Get-ChildItem "$vsPath\VC\Tools\MSVC\14.[34]*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue
           if ($found) {
-              Write-Host "ARM64 toolset present: $($found[0].FullName)"
+              Write-Host "v143 ARM64 toolset present: $($found[0].FullName)"
               exit 0
           }
-          Write-Host "ARM64 toolset missing — installing via VS Installer (slow)..."
+          $component = if ($vsMajor -le 17) {
+              'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+          } else {
+              'Microsoft.VisualStudio.Component.VC.14.44.17.14.ARM64'
+          }
+          Write-Host "v143 ARM64 toolset missing in $vsPath (VS $vsMajor) — adding $component (slow)..."
           $vsInstaller = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
-          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $p = Start-Process -FilePath $vsInstaller -Wait -PassThru -NoNewWindow -ArgumentList @(
               "modify", "--installPath", "`"$vsPath`"",
-              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+              "--add", $component,
               "--quiet", "--norestart", "--nocache"
           )
           if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
-              throw "VS Installer failed to add the ARM64 toolset: exit $($p.ExitCode)"
+              throw "VS Installer failed to add $($component): exit $($p.ExitCode)"
           }
 
       # build-driver.ps1 creates a self-signed cert, runs MSBuild,

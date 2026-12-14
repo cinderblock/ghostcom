@@ -46,9 +46,13 @@
    - `ci.yml`: local structure + origin's `driver-tests` job.
    - `dependabot.yml`: paths for the new layout.
 2. ~~Build and typecheck locally~~ Done: addon (clippy clean), rust crate, TS (`bun run build`, `bun run typecheck`).
-3. ← **current.** Commit merge, fast-forward master, push.
-4. Watch CI; get the driver-tests job green on blackhole.
-5. Widen driver-tests from `e2e` to the full suite (`bun run test`).
+3. ~~Commit merge, fast-forward master, push~~ Done 2026-12-14 1:18 PM PST
+   (21:18Z): merge `79452e0`, pushed `6ecf47c..79452e0`.
+4. ← **current.** Watch CI run
+   [49395226379](https://github.com/cinderblock/ghostcom/actions/runs/49395226379);
+   get the driver-tests job green on blackhole.
+5. Full suite runs in the same job (`scripts/run-tests.ts`), not gating
+   yet. Open question 1 decides when it gates.
 
 ## Findings / gotchas
 
@@ -58,6 +62,17 @@
 - `bun.lock` is gitignored in this repo, so Dependabot can't track the JS
   deps (it needs the `bun` ecosystem and a committed lockfile). Not fixed
   here.
+- First CI run (49395226379) failed in build, so driver-tests was skipped.
+  Local's build.yml had never run on GitHub:
+  - napi CLI v3 emits `addon/ghostcom.node`, not
+    `ghostcom.win32-x64-msvc.node`: "Expected
+    node/addon/ghostcom.win32-x64-msvc.node was not produced".
+  - `windows-latest` is now `windows-2025-vs2026` (VS 18 at
+    `...\Microsoft Visual Studio\18\Enterprise`). The ARM64 checks globbed
+    `...\2022\*`, and VS 18 has v143 only as x64
+    (`VC.14.44.17.14.x86.x64`): "MSVC ARM64 cross toolset not found".
+    Fixed with vswhere and `VC.14.44.17.14.ARM64` (ID inferred from the
+    x64 one; unverified until CI runs).
 - `cargo clippy --all-targets` on the addon warns that every `#[napi]`
   item is dead code (the test target compiles napi's macros away). The lib
   target is clean.
@@ -66,9 +81,15 @@
 
 - [x] Merge resolved
 - [x] Local build + typecheck pass
-- [ ] Pushed
+- [x] Pushed
 - [ ] driver-tests green on blackhole (e2e)
 - [ ] Full suite on blackhole
+
+## Open questions
+
+1. When should the full suite gate CI? Recommendation: once its known
+   failures (error-injection, throughput floors, serialport-pkg.bun) are
+   fixed or marked expected-fail in the test files themselves.
 
 ## Things not to do
 

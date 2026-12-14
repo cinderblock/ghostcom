@@ -48,17 +48,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # build.yml uploads node/addon/<file> and node/dist/, which the
-      # artifact stores relative to node/.
+      # build.yml uploads node/addon/ghostcom.node, index.d.ts and
+      # node/dist/, which the artifact stores relative to node/.
       - uses: actions/download-artifact@v8
         with:
           name: ghostcom-addon-x64
           path: node
-
-      # ts/control.ts and ts/port.ts require() the plain ghostcom.node.
-      - name: Name the addon as the package loads it
-        shell: pwsh
-        run: Copy-Item node/addon/ghostcom.win32-x64-msvc.node node/addon/ghostcom.node
 
       - uses: actions/download-artifact@v8
         with:
