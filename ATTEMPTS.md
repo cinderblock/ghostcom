@@ -2524,6 +2524,14 @@ equivalent lib, which is why x64 always linked.
 The ARM64 `ItemDefinitionGroup` in `ghostcom.vcxproj` now adds
 `arm64rt.lib`, as the WDK would. x64 settings are unchanged.
 
+### Verified (run 49412486910, commit `dfc3c36`, PR #7)
+
+`Driver (ARM64)` links (`ghostcom.sys` produced); all 12 checks green.
+x64 driver tests on blackhole still pass every file (e2e, compat,
+enumeration, robustness, port-selection, error-injection, large-write,
+throughput, port-scaling, serialport-pkg, hygiene). The ARM64 binary
+has not been loaded on ARM64 hardware.
+
 ### Do not
 
 - Do not chase these symbols with `#pragma intrinsic`, `/Oi` or header

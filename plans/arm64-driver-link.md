@@ -36,8 +36,8 @@ with the whole PR green and the x64 driver tests on blackhole still passing.
 - [x] Root cause found
 - [x] `arm64rt.lib` added to the ARM64 link in `driver/windows/ghostcom.vcxproj`
 - [x] ATTEMPTS.md entry; ISSUES.md entry removed
-- [ ] PR opened, CI green (ARM64 driver links; x64 driver tests pass) ← current
-- [ ] Record the verifying run in ATTEMPTS.md
+- [x] PR #7 opened, CI green on `dfc3c36` (run 49412486910): ARM64 links, x64 driver tests pass
+- [x] Record the verifying run in ATTEMPTS.md
 
 ## Things not to do
 
