@@ -73,6 +73,13 @@
     (`VC.14.44.17.14.x86.x64`): "MSVC ARM64 cross toolset not found".
     Fixed with vswhere and `VC.14.44.17.14.ARM64` (ID inferred from the
     x64 one; unverified until CI runs).
+- Second run (49397752686): everything green except Driver (ARM64),
+  now past the toolset (the `VC.14.44.17.14.ARM64` ID is right) but:
+  "LNK1181: cannot open input file 'BufferOverflowK.lib'". The vcxproj
+  listed that lib for every platform; WDK 10.0.26100 ships it for x64
+  only. The WDK's own KMDF props use `BufferOverflowFastFailK.lib` for
+  Win8+ targets (`KernelBufferOverflowLib`), which exists for both.
+  Switched; x64 links locally. ARM64 has never linked before this.
 - `cargo clippy --all-targets` on the addon warns that every `#[napi]`
   item is dead code (the test target compiles napi's macros away). The lib
   target is clean.

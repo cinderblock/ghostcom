@@ -86,7 +86,10 @@
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(WDKContentRoot)Lib\$(WDKVersion)\km\$(Platform);$(WDKContentRoot)Lib\wdf\kmdf\$(Platform)\$(KmdfIncludeVersion);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>ntoskrnl.lib;hal.lib;wmilib.lib;wdmsec.lib;BufferOverflowK.lib;WdfLdr.lib;WdfDriverEntry.lib;ntstrsafe.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- BufferOverflowFastFailK.lib, the /GS support lib the WDK's own
+           KMDF props pick for Win8+ targets. The legacy BufferOverflowK.lib
+           has no ARM64 build in WDK 10.0.26100, so ARM64 failed to link. -->
+      <AdditionalDependencies>ntoskrnl.lib;hal.lib;wmilib.lib;wdmsec.lib;BufferOverflowFastFailK.lib;WdfLdr.lib;WdfDriverEntry.lib;ntstrsafe.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <EntryPointSymbol>FxDriverEntry</EntryPointSymbol>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <SubSystem>Native</SubSystem>
