@@ -2447,3 +2447,47 @@ roughly 1 hang in 7. At that rate 25 clean runs is ~2% likely by chance.
   loops. It closes the "already pending" case only.
 - Do not add a forced `process.exit(0)` to make a hang go away. It hides
   exactly this, and it hard-codes success — see the 2026-08-02 entry.
+
+
+## 2026-12-14 — Monorepo on blackhole CI: first full-suite run in a throwaway VM
+
+Merged origin/master (#1 CI, #4 blackhole driver tests, #3 napi 3) into
+the monorepo and pointed CI's `driver-tests` job at the full suite. No
+driver change was involved; no reboot of anything.
+
+### Result (run 49401966097, commit `21c0577`)
+
+Driver installed and loaded in a fresh blackhole VM (test-signing on,
+reset per job). Through `scripts/run-tests.ts`:
+
+- Pass: e2e 8/8, compat 5/5, enumeration 5/5, robustness 5/5,
+  port-selection 3/3, error-injection 11/11, large-write 2/2,
+  throughput 5/5, port-scaling 6/6, serialport-pkg.node 4/4, hygiene 1/1.
+- Fail: serialport-pkg.bun 2/4, the tracker for Bun's
+  uv_async_send-from-CreateThread bug (ISSUES.md). Expected.
+
+error-injection (9 failing) and throughput (5 failing) in the
+`plans/driver-test-vm.md` baseline now pass. That baseline predates the
+error-injection fixes and ran in a slower nested VM, so this is not a
+like-for-like comparison.
+
+The post-run sweep found 56 phantom devnodes in the VM (port-scaling's
+creates): the known devnode leak (ISSUES.md, Driver Lifecycle). Harmless
+here, since the VM is discarded.
+
+### CI fixes needed on the way (local build.yml had never run on GitHub)
+
+- napi CLI v3 emits `addon/ghostcom.node`, not `ghostcom.win32-x64-msvc.node`.
+- `windows-latest` is `windows-2025-vs2026` (VS 18). The ARM64 checks
+  globbed `Visual Studio\2022`; VS 18 has the v143 toolset the vcxproj pins
+  only for x64. Added `Microsoft.VisualStudio.Component.VC.14.44.17.14.ARM64`.
+- `BufferOverflowK.lib` has no ARM64 build in WDK 10.0.26100 (LNK1181).
+  Switched to `BufferOverflowFastFailK.lib`, the WDK's own Win8+ default.
+- ARM64 still doesn't link (Interlocked intrinsics, ARM64 /GS cookies);
+  ISSUES.md. `driver-tests` runs on `!cancelled()` so it isn't hidden.
+
+### Do not
+
+- Do not read a `continue-on-error` step's green check as a pass: the
+  step's *outcome* is what failed. The job summary table has the per-file
+  counts.

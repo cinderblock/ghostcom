@@ -48,11 +48,12 @@
 2. ~~Build and typecheck locally~~ Done: addon (clippy clean), rust crate, TS (`bun run build`, `bun run typecheck`).
 3. ~~Commit merge, fast-forward master, push~~ Done 2026-12-14 1:18 PM PST
    (21:18Z): merge `79452e0`, pushed `6ecf47c..79452e0`.
-4. ← **current.** Watch CI run
-   [49395226379](https://github.com/cinderblock/ghostcom/actions/runs/49395226379);
-   get the driver-tests job green on blackhole.
-5. Full suite runs in the same job (`scripts/run-tests.ts`), not gating
-   yet. Open question 1 decides when it gates.
+4. ~~Get driver-tests green on blackhole~~ Done 2026-12-14 ~2:20 PM PST,
+   run [49401966097](https://github.com/cinderblock/ghostcom/actions/runs/49401966097)
+   (`21c0577`): driver loads, e2e gate passes.
+5. ~~Full suite on blackhole~~ Runs in the same job. 10 of 11 files pass;
+   only serialport-pkg.bun fails (2/4, the Bun-bug tracker). Not gating
+   yet: open question 1. Details: ATTEMPTS.md 2026-12-14.
 
 ## Findings / gotchas
 
@@ -94,14 +95,15 @@
 - [x] Merge resolved
 - [x] Local build + typecheck pass
 - [x] Pushed
-- [ ] driver-tests green on blackhole (e2e)
-- [ ] Full suite on blackhole
+- [x] driver-tests green on blackhole (e2e)
+- [x] Full suite on blackhole (10/11 files; Bun tracker fails as expected)
 
 ## Open questions
 
-1. When should the full suite gate CI? Recommendation: once its known
-   failures (error-injection, throughput floors, serialport-pkg.bun) are
-   fixed or marked expected-fail in the test files themselves.
+1. Make the full suite gate CI? Its only failure is serialport-pkg.bun,
+   the Bun-bug tracker. Recommendation: mark those two tests `test.failing`
+   (they pass while Bun is broken and flag the day it's fixed), then drop
+   `continue-on-error`.
 
 2. The ARM64 driver has never linked. Fix it now (a porting job:
    Interlocked intrinsics and ARM64 /GS cookies), or drop ARM64 from the
