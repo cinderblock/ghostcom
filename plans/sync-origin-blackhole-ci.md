@@ -80,6 +80,11 @@
   only. The WDK's own KMDF props use `BufferOverflowFastFailK.lib` for
   Win8+ targets (`KernelBufferOverflowLib`), which exists for both.
   Switched; x64 links locally. ARM64 has never linked before this.
+- Third run (49400589699): ARM64 now compiles but doesn't link (six
+  unresolved externals; ISSUES.md, Build & Deploy). A real ARM64 port,
+  not merge fallout. driver-tests now runs on `!cancelled()` so it isn't
+  hidden behind that; the run stays red until ARM64 links (open
+  question 2).
 - `cargo clippy --all-targets` on the addon warns that every `#[napi]`
   item is dead code (the test target compiles napi's macros away). The lib
   target is clean.
@@ -97,6 +102,11 @@
 1. When should the full suite gate CI? Recommendation: once its known
    failures (error-injection, throughput floors, serialport-pkg.bun) are
    fixed or marked expected-fail in the test files themselves.
+
+2. The ARM64 driver has never linked. Fix it now (a porting job:
+   Interlocked intrinsics and ARM64 /GS cookies), or drop ARM64 from the
+   driver matrix until then? Recommendation: fix it in its own thread;
+   CI stays red meanwhile, which is honest.
 
 ## Things not to do
 

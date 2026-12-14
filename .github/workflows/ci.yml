@@ -39,10 +39,17 @@ jobs:
   # Fork PRs never get here: the repo requires approval for outside
   # contributors, and this `if` skips them as well, so untrusted code never
   # runs on blackhole.
+  #
+  # It needs only the x64 addon and driver, so it runs even when another
+  # build job (ARM64, a binding) fails: those failures still fail the run,
+  # but don't hide the driver results. If an x64 artifact is missing, the
+  # download step fails here, loudly.
   driver-tests:
     name: Driver tests
     needs: build
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, windows, x64, testsigning]
     timeout-minutes: 75
     steps:

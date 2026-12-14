@@ -218,6 +218,16 @@
 
 ## Build & Deploy
 
+- [ ] **The ARM64 driver doesn't link**: CI's `Driver (ARM64)` job compiles
+  but fails at link with six unresolved externals: `_InterlockedCompareExchange`,
+  `_InterlockedDecrement`, `_InterlockedExchange`, `_InterlockedIncrement`
+  (portpair.obj, comport.obj) and `__security_push_cookie` /
+  `__security_pop_cookie` (comport.obj), then `LNK1120: 6 unresolved externals`.
+  Seen in run 49400589699 (2026-12-14). To reproduce: `scripts/build-driver.ps1
+  -Platform ARM64` with the MSVC v143 ARM64 tools installed. Why it matters:
+  ARM64 is a claimed target (README, release bundles) and has never built; the
+  CI run stays red until it does. The x64 driver tests no longer wait on it.
+
 - [ ] **Driver store caching**: `devcon install` doesn't update the driver store
   binary unless the INF `DriverVer` is bumped. Requires manually incrementing the
   version for every rebuild during development. Should automate version bumping in
