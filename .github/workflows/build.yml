@@ -236,6 +236,32 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
 
+      # rust/tests/driver.rs needs the installed driver, so it runs in
+      # ci.yml's driver-tests VM, which has no compilers. Build the test
+      # executable here; .cargo/config.toml links the CRT statically, so
+      # it runs on the bare image. Cargo names it driver-<hash>.exe: take
+      # the path from its JSON output rather than guessing.
+      - name: Build the driver test binary (x64)
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $exe = cargo test --release --test driver --no-run --target x86_64-pc-windows-msvc --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'driver' -and $_.executable } |
+            Select-Object -ExpandProperty executable -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "cargo test --no-run failed ($LASTEXITCODE)" }
+          if (-not $exe) { throw 'cargo reported no executable for tests/driver.rs' }
+          New-Item -ItemType Directory -Force driver-tests | Out-Null
+          Copy-Item $exe driver-tests/ghostcom-rust-driver-tests.exe
+
+      - name: Upload the driver test binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghostcom-rust-driver-tests-x64
+          path: rust/driver-tests/ghostcom-rust-driver-tests.exe
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
   # ── The crate and CLI must keep building off Windows, where they
   #    compile against the `unsupported` backend and exit with a clear
   #    message at runtime. This is what stops Windows-only code leaking
@@ -394,6 +420,21 @@ jobs:
         with:
           name: ghostcom-go-cli-windows-x64
           path: go/ghostcom.exe
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+      # driver_test.go needs the installed driver, so it runs in ci.yml's
+      # driver-tests VM, which has no Go toolchain. Compile the test
+      # binary here (the "driver" tag keeps it out of plain `go test`).
+      - name: Build the driver test binary (windows/amd64)
+        working-directory: go
+        run: go test -c -tags driver -o ghostcom-go-driver-tests.exe .
+
+      - name: Upload the driver test binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghostcom-go-driver-tests-x64
+          path: go/ghostcom-go-driver-tests.exe
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
 

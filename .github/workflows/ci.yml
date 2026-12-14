@@ -81,6 +81,7 @@ jobs:
         run: ./scripts/install-driver.ps1
 
       - name: Driver is loaded
+        id: driver
         shell: pwsh
         run: |
           sc.exe query GhostCOM
@@ -137,3 +138,47 @@ jobs:
           path: allure-results/
           if-no-files-found: warn
           retention-days: 14
+
+      # ── The other bindings against the same installed driver ─────────
+      # Same scenario in each (rust/tests/driver.rs,
+      # python/tests/test_driver.py, go/driver_test.go). The image has no
+      # compilers, so build.yml compiles the Rust and Go test binaries;
+      # Python is pure ctypes and runs from the checkout. They run even
+      # when the Node suite failed, as long as the driver loaded.
+      - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        with:
+          name: ghostcom-rust-driver-tests-x64
+          path: binding-tests
+
+      - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        with:
+          name: ghostcom-go-driver-tests-x64
+          path: binding-tests
+
+      - name: Rust binding tests
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        run: binding-tests/ghostcom-rust-driver-tests.exe --ignored --test-threads=1
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 5
+
+      - name: Go binding tests
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        run: binding-tests/ghostcom-go-driver-tests.exe -test.v -test.timeout 4m
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 5
+
+      - uses: actions/setup-python@v5
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        with:
+          python-version: "3.x"
+
+      - name: Python binding tests
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        working-directory: python
+        run: python -m unittest discover -s tests -v
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 5
+        env:
+          GHOSTCOM_DRIVER_TESTS: "1"

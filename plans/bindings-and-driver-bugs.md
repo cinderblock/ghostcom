@@ -1,0 +1,53 @@
+# Binding tests on blackhole, and the open driver bugs
+
+## Goal
+
+The user's approved next steps (2026-12-14): (1) merge #7, (2) test the
+Rust, Python and Go bindings against the real driver on blackhole, (3) fix
+the open driver bugs. Production signing (4) is "not ready yet"; release
+(5) waits on it; Linux/macOS (6) is skipped for now.
+
+## Decisions already made
+
+- Driver testing happens only in the blackhole CI VM (`driver-tests` job),
+  never on a workstation (phantom devnodes, zombie-service risk).
+- The golden image has no compilers (ops plan
+  `plans/blackhole-windows-ci-vm.md`): Rust and Go test binaries are
+  compiled in build.yml on hosted runners and uploaded; Python runs from
+  the checkout with `actions/setup-python`.
+- Each binding's driver test is opt-in, using its toolchain's own idiom:
+  Rust `#[ignore]` + `--ignored`, Go build tag `driver`, Python
+  `GHOSTCOM_DRIVER_TESTS=1` (skips with a stated reason otherwise).
+- Step 3 runs in its own thread:
+  [GhostCOM: fix the open driver bugs](t3-thread://v2/ab3781d7-a1dd-4bbb-b3e9-6331e19b7569/mcp:2d50d680-9d4f-45ae-ba8b-9053578be6e6),
+  worktree branch `fix/driver-bugs`, PR to master.
+
+## Steps
+
+1. [x] Merge #7 (squash, 0af3789). Master CI on 0af3789: watching.
+2. [ ] Binding tests — ← current
+   - [x] `rust/tests/driver.rs`, `python/tests/test_driver.py`,
+         `go/driver_test.go`: one scenario (protocol, create/list/destroy,
+         companion→COM, COM→companion, COM_OPEN signal, set_signals).
+   - [x] build.yml uploads `ghostcom-rust-driver-tests-x64` and
+         `ghostcom-go-driver-tests-x64`; ci.yml runs all three after the
+         Node suite.
+   - [ ] Green on blackhole.
+3. [ ] Driver bugs (other thread): devnode/ComDB leak on destroy, pair leak
+       on abnormal exit, lost signal changes, COMMTIMEOUTS, control ACL.
+
+## Findings / gotchas
+
+- Rust test binaries are named `driver-<hash>.exe`; build.yml takes the
+  path from `cargo test --no-run --message-format=json`.
+- The COM-side reads use a fresh handle's all-zero COMMTIMEOUTS (wait for
+  the full count), and every blocking call is wrapped in a 5 s deadline so
+  a driver that never completes fails the test instead of hanging CI.
+- The signal tests start the wait 200 ms before opening the COM side,
+  because changes with no pending waiter are lost (ISSUES.md). Once the
+  driver latches them (step 3), that sleep can go.
+
+## Things not to do
+
+- No production signing work, no release, no Linux/macOS backend.
+- Never `sc.exe delete GhostCOM` / `sc.exe stop GhostCOM`.

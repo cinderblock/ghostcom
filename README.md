@@ -181,6 +181,14 @@ bun run install:driver      # requires Administrator
 bun run test
 ```
 
+`bun run test` covers the Node binding. The Rust, Python and Go bindings
+each have a driver-backed test of the same scenario
+([`rust/tests/driver.rs`](rust/tests/driver.rs),
+[`python/tests/test_driver.py`](python/tests/test_driver.py),
+[`go/driver_test.go`](go/driver_test.go)); they are opt-in (`cargo test
+-- --ignored`, `GHOSTCOM_DRIVER_TESTS=1`, `go test -tags driver`) and CI's
+`driver-tests` job runs all of them in a throwaway VM.
+
 ### Build commands
 
 All root scripts delegate to [`scripts/build.ts`](scripts/build.ts);
