@@ -97,7 +97,8 @@
 - [x] Pushed
 - [x] driver-tests green on blackhole (e2e)
 - [x] Full suite on blackhole (10/11 files; Bun tracker fails as expected)
-- [ ] Full suite gating, green on blackhole
+- [x] Full suite gating, green on blackhole: run 49411991972 (`ce9189a`),
+      0 failing files; the two Bun-bug tests pass as expected failures
 
 ## Open questions
 
@@ -108,7 +109,9 @@
    does not accept a timeout as an expected failure (probed). The suite
    step lost `continue-on-error`.
 2. ~~ARM64 driver link~~ Answered 2026-12-14: fix it in its own thread
-   (launched from this one). CI stays red until it lands.
+   (launched from this one: "GhostCOM: make the ARM64 driver link",
+   branch `fix/arm64-driver-link`). CI stays red until it lands; that is
+   the only red job.
 
 ## Things not to do
 
