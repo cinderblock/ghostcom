@@ -31,6 +31,82 @@ TIMEOUT = 5.0
 ENABLED = os.environ.get("GHOSTCOM_DRIVER_TESTS") == "1"
 
 
+class ComFile:
+    """The COM side, opened with CreateFileW as serial libraries do.
+
+    Not Python's ``open()``: on the CI VM it fails with EACCES on
+    ``\\\\.\\COM<N>`` even where Rust's file API succeeds (see ISSUES.md,
+    "Python's open() on a GhostCOM port fails with EACCES"). Shares read
+    and write, as node/tests/e2e.test.ts does: no sharing fails on
+    GhostCOM devices too (ISSUES.md, "fs.openSync fails with EUNKNOWN").
+    The handle is synchronous, with a fresh handle's all-zero
+    COMMTIMEOUTS: ReadFile waits for the full count.
+    """
+
+    GENERIC_READ = 0x80000000
+    GENERIC_WRITE = 0x40000000
+    FILE_SHARE_READ_WRITE = 0x3
+    OPEN_EXISTING = 3
+
+    def __init__(self, port_number: int) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.ReadFile.argtypes = [
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        ]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.WriteFile.argtypes = [
+            wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        ]
+        k32.WriteFile.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        self._k32 = k32
+        self._dword = wintypes.DWORD
+
+        path = rf"\\.\COM{port_number}"
+        h = k32.CreateFileW(
+            path,
+            self.GENERIC_READ | self.GENERIC_WRITE,
+            self.FILE_SHARE_READ_WRITE,
+            None,
+            self.OPEN_EXISTING,
+            0,
+            None,
+        )
+        if h is None or h == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error(), f"CreateFileW({path})")
+        self._h = h
+
+    def read(self, size: int) -> bytes:
+        buf = self._ctypes.create_string_buffer(size)
+        got = self._dword(0)
+        if not self._k32.ReadFile(self._h, buf, size, self._ctypes.byref(got), None):
+            raise self._ctypes.WinError(self._ctypes.get_last_error(), "ReadFile(COM)")
+        return buf.raw[: got.value]
+
+    def write(self, data: bytes) -> int:
+        done = self._dword(0)
+        if not self._k32.WriteFile(self._h, data, len(data), self._ctypes.byref(done), None):
+            raise self._ctypes.WinError(self._ctypes.get_last_error(), "WriteFile(COM)")
+        return done.value
+
+    def close(self) -> None:
+        if self._h is not None:
+            self._k32.CloseHandle(self._h)
+            self._h = None
+
+
 def within(what: str, fn):
     """Run ``fn`` on a thread; fail if it doesn't finish in time.
 
@@ -74,9 +150,9 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(port.close)
         return port
 
-    def open_com(self, info):
-        """Open ``\\\\.\\COM<N>`` the way an ordinary application would."""
-        com = open(rf"\\.\COM{info.port_number}", "r+b", buffering=0)
+    def open_com(self, info) -> ComFile:
+        """Open ``\\\\.\\COM<N>`` the way a serial application would."""
+        com = ComFile(info.port_number)
         self.addCleanup(com.close)
         return com
 

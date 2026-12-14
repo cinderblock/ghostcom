@@ -235,6 +235,16 @@
   direct FFI call works. The `serialport` library also uses sharing flags and opens
   successfully.
 
+- [ ] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
+  blackhole CI VM, `open(r"\\.\COM1", "r+b", buffering=0)` on a freshly
+  created port raised `PermissionError: [Errno 13] Permission denied`
+  (Python 3.15.3, CI run 49421205376, `python/tests/test_driver.py`), while
+  Rust's `OpenOptions::new().read(true).write(true).open(r"\\.\COM1")` on the
+  same VM succeeded. Repro: create a port, then `open()` it from Python on
+  the VM. Matters because plain `open()` is how many Python scripts talk to
+  a serial device; the binding test now opens the COM side with
+  `CreateFileW` instead.
+
 - [ ] **`bun run build:driver` fails at the test-signing step**: the driver
   compiles, then signing dies with:
 

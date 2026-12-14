@@ -165,7 +165,8 @@ jobs:
 
       - name: Go binding tests
         if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
-        run: binding-tests/ghostcom-go-driver-tests.exe -test.v -test.timeout 4m
+        # Quoted: PowerShell splits a bare -test.v into -test and .v.
+        run: binding-tests/ghostcom-go-driver-tests.exe '-test.v' '-test.timeout=4m'
         shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
         timeout-minutes: 5
 
