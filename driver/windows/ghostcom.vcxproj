@@ -116,10 +116,20 @@
     </ClCompile>
   </ItemDefinitionGroup>
 
+  <!-- arm64rt.lib is MSVC's ARM64 kernel-mode runtime (VC\Tools\MSVC\<ver>\
+       lib\arm64, found through the toolset's default LibraryPath). It holds
+       the out-of-line _Interlocked* helpers and the /GS
+       __security_push_cookie / __security_pop_cookie that ARM64 codegen
+       calls. The WDK's WindowsDriver.arm64.props adds it to every
+       kernel-mode ARM64 driver; this project doesn't use the WDK toolset,
+       so it has to name it itself. -->
   <ItemDefinitionGroup Condition="'$(Platform)'=='ARM64'">
     <ClCompile>
       <PreprocessorDefinitions>_ARM64_;ARM64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <Link>
+      <AdditionalDependencies>%(AdditionalDependencies);arm64rt.lib</AdditionalDependencies>
+    </Link>
   </ItemDefinitionGroup>
 
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">

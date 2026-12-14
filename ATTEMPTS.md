@@ -2491,3 +2491,42 @@ here, since the VM is discarded.
 - Do not read a `continue-on-error` step's green check as a pass: the
   step's *outcome* is what failed. The job summary table has the per-file
   counts.
+
+
+## 2026-12-14 — ARM64 driver links: arm64rt.lib was missing
+
+No driver code change and nothing loaded or rebooted; this is a
+build-settings fix, verified by CI only (this machine has no v143 ARM64
+tools).
+
+### Symptom
+
+CI's `Driver (ARM64)` compiled but failed at link (run 49404594185):
+`LNK2001: unresolved external symbol _InterlockedCompareExchange`,
+`_InterlockedDecrement`, `_InterlockedExchange`, `_InterlockedIncrement`,
+`__security_push_cookie`, `__security_pop_cookie`, then `LNK1120: 6
+unresolved externals`.
+
+### Root cause
+
+`ghostcom.vcxproj` is a hand-written v143 project, not the WDK's
+`WindowsKernelModeDriver10.0` toolset, so it gets none of the WDK's
+per-architecture defaults. The WDK's
+`build\10.0.26100.0\WindowsDriver.arm64.props` adds `arm64rt.lib` to the
+link of every kernel-mode ARM64 driver (`IsKernelModeToolset`). That lib
+is MSVC's ARM64 kernel runtime (`VC\Tools\MSVC\<ver>\lib\arm64`, on the
+toolset's default LibraryPath) and is where ARM64 codegen's out-of-line
+`_Interlocked*` helpers and the ARM64 /GS cookie helpers live. x64 has no
+equivalent lib, which is why x64 always linked.
+
+### Fix
+
+The ARM64 `ItemDefinitionGroup` in `ghostcom.vcxproj` now adds
+`arm64rt.lib`, as the WDK would. x64 settings are unchanged.
+
+### Do not
+
+- Do not chase these symbols with `#pragma intrinsic`, `/Oi` or header
+  defines: they are link-time helpers, not missing declarations.
+- When something links on x64 but not ARM64, diff against the WDK's
+  `WindowsDriver.<arch>.props` first; this project gets none of it for free.
