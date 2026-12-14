@@ -37,7 +37,7 @@ clap = { version = "4", features = ["derive"], optional = true }
 # node/addon/Cargo.toml so the two implementations behave
 # identically against the driver.
 [target.'cfg(target_os = "windows")'.dependencies.windows]
-version = "0.58"
+version = "0.62"
 features = [
   "Win32_Foundation",
   "Win32_Storage_FileSystem",

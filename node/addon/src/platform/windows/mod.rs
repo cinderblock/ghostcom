@@ -1,8 +1,9 @@
 //! Windows backend implementation.
 //!
 //! Uses the KMDF driver at `\\.\GCOMControl` (control) and `\\.\GCOM<N>`
-//! (per-port companion). All blocking operations use overlapped I/O so
-//! they can be cancelled via `CancelIoEx`.
+//! (per-port companion). All blocking operations use overlapped I/O and
+//! wait on the operation's event and a [`StopEvent`] together, so a stop
+//! request can't be missed.
 
 pub mod error;
 pub mod handle;
@@ -11,9 +12,8 @@ pub mod overlapped;
 
 use std::mem;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_OPERATION_ABORTED, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, HANDLE};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-use windows::Win32::Foundation::ERROR_IO_PENDING;
 
 use crate::platform::{IoOutcome, PortBackend};
 use crate::wire::*;
@@ -22,8 +22,8 @@ use self::error::win_err;
 use self::handle::SendHandle;
 use self::ioctls::*;
 use self::overlapped::{
-    cancel_io, device_ioctl, device_ioctl_overlapped, open_device_overlapped, open_device_sync,
-    open_device_sync_read, OverlappedEvent,
+    device_ioctl, device_ioctl_overlapped, open_device_overlapped, open_device_sync,
+    open_device_sync_read, OverlappedEvent, StopEvent, WaitOutcome,
 };
 
 /// Path to the driver's control device.
@@ -88,6 +88,7 @@ fn sync_ioctl_on_overlapped(
 impl PortBackend for WindowsBackend {
     type Handle = SendHandle;
     type IoContext = OverlappedEvent;
+    type StopSignal = StopEvent;
 
     // ── Device lifecycle ─────────────────────────────────────────
 
@@ -112,8 +113,16 @@ impl PortBackend for WindowsBackend {
         !handle.is_invalid()
     }
 
-    fn cancel_pending_io(handle: Self::Handle) {
-        cancel_io(handle.raw());
+    fn new_stop_signal() -> napi::Result<Self::StopSignal> {
+        StopEvent::new()
+    }
+
+    fn request_stop(stop: &Self::StopSignal) {
+        stop.set();
+    }
+
+    fn is_stop_requested(stop: &Self::StopSignal) -> bool {
+        stop.is_set()
     }
 
     fn is_available() -> bool {
@@ -304,11 +313,12 @@ impl PortBackend for WindowsBackend {
         OverlappedEvent::new()
     }
 
-    // ── Blocking, cancellable operations ─────────────────────────
+    // ── Blocking, stoppable operations ───────────────────────────
 
     fn wait_signal_change_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
     ) -> napi::Result<IoOutcome<GcomSignalState>> {
         let mut signal_state = GcomSignalState::default();
 
@@ -325,14 +335,18 @@ impl PortBackend for WindowsBackend {
             )?;
         }
 
-        // Block until the driver completes the IRP (or CancelIoEx cancels it).
-        ctx.wait_infinite()?;
+        // On stop the IOCTL is cancelled and finished before this returns,
+        // so `signal_state` (which the driver writes into) can go out of
+        // scope safely.
+        if let WaitOutcome::Stopped = ctx.wait_or_stop(companion.raw(), stop) {
+            return Ok(IoOutcome::Cancelled);
+        }
 
         match ctx.get_result_cancellable(companion.raw())? {
             Some(bytes) if (bytes as usize) >= mem::size_of::<GcomSignalState>() => {
                 Ok(IoOutcome::Completed(signal_state))
             }
-            // Short read or explicit cancel — treat as cancellation.
+            // Short read or cancelled by someone else: treat as cancellation.
             _ => Ok(IoOutcome::Cancelled),
         }
     }
@@ -340,6 +354,7 @@ impl PortBackend for WindowsBackend {
     fn read_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
         buf: &mut [u8],
     ) -> napi::Result<IoOutcome<usize>> {
         ctx.reset()?;
@@ -357,7 +372,9 @@ impl PortBackend for WindowsBackend {
         match read_ok {
             Ok(()) => Ok(IoOutcome::Completed(bytes_read as usize)),
             Err(e) if e.code() == ERROR_IO_PENDING.into() => {
-                ctx.wait_infinite()?;
+                if let WaitOutcome::Stopped = ctx.wait_or_stop(companion.raw(), stop) {
+                    return Ok(IoOutcome::Cancelled);
+                }
                 match ctx.get_result_cancellable(companion.raw())? {
                     Some(n) => Ok(IoOutcome::Completed(n as usize)),
                     None => Ok(IoOutcome::Cancelled),
@@ -371,8 +388,9 @@ impl PortBackend for WindowsBackend {
     fn write_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
         data: &[u8],
-    ) -> napi::Result<usize> {
+    ) -> napi::Result<IoOutcome<usize>> {
         ctx.reset()?;
 
         let mut bytes_written: u32 = 0;
@@ -386,13 +404,18 @@ impl PortBackend for WindowsBackend {
         };
 
         match write_ok {
-            Ok(()) => Ok(bytes_written as usize),
+            Ok(()) => Ok(IoOutcome::Completed(bytes_written as usize)),
             Err(e) if e.code() == ERROR_IO_PENDING.into() => {
-                ctx.wait_infinite()?;
-                ctx.get_result(companion.raw()).map(|n| n as usize)
+                if let WaitOutcome::Stopped = ctx.wait_or_stop(companion.raw(), stop) {
+                    return Ok(IoOutcome::Cancelled);
+                }
+                match ctx.get_result_cancellable(companion.raw())? {
+                    Some(n) => Ok(IoOutcome::Completed(n as usize)),
+                    None => Ok(IoOutcome::Cancelled),
+                }
             }
+            Err(e) if e.code() == ERROR_OPERATION_ABORTED.into() => Ok(IoOutcome::Cancelled),
             Err(e) => Err(win_err("WriteFile", e)),
         }
     }
 }
-

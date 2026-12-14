@@ -7,7 +7,8 @@ name: Build
 #
 # Nothing here loads the driver or runs e2e tests — those require a
 # machine with test signing enabled, which GitHub-hosted runners don't
-# support. See README / ATTEMPTS.md for the self-hosted plan.
+# support. ci.yml's driver-tests job does that on a self-hosted blackhole
+# VM, using the x64 artifacts built here.
 #
 # Every successful build uploads its binaries as workflow artifacts, so
 # a pre-built addon / driver is always one click away from a commit.
@@ -15,9 +16,11 @@ name: Build
 # downloads push a version tag and see release.yml.
 #
 # IMPORTANT: driver binaries produced here are signed with a throwaway
-# certificate that never leaves the runner. They load ONLY on a machine
-# with `bcdedit /set testsigning on`. There is no production signing
-# solution yet — see "Signing" in the README.
+# test certificate whose private key never leaves the runner. Its public
+# half ships in the artifact (GhostCOMTestCert.cer) so a test VM can
+# trust it. They load ONLY on a machine with `bcdedit /set testsigning
+# on`. There is no production signing solution yet — see "Signing" in
+# the README.
 
 on:
   workflow_call:
@@ -42,7 +45,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -87,7 +90,7 @@ jobs:
             node_file: ghostcom.win32-arm64-msvc.node
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -162,7 +165,7 @@ jobs:
           Write-Host "$f -> $((Get-Item $f).Length) bytes"
 
       - name: Upload addon artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # No SHA in the name: release.yml downloads these by a stable
           # name. Artifacts are already scoped to a single workflow run.
@@ -184,7 +187,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -225,7 +228,7 @@ jobs:
         working-directory: rust
 
       - name: Upload CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ghostcom-cli-x64
           path: rust/target/x86_64-pc-windows-msvc/release/ghostcom.exe
@@ -246,7 +249,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -286,7 +289,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -323,7 +326,7 @@ jobs:
           }
 
       - name: Upload Python artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ghostcom-python
           path: python/dist/*
@@ -341,7 +344,7 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -386,7 +389,7 @@ jobs:
           done
 
       - name: Upload Go CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ghostcom-go-cli-windows-x64
           path: go/ghostcom.exe
@@ -403,7 +406,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -439,9 +442,9 @@ jobs:
   # ── Kernel driver, one job per architecture. Builds against
   #    WDK 10.0.26100 + KMDF 1.33 to match driver/windows/ghostcom.vcxproj.
   #    We self-sign with a throwaway cert that lives only for this job —
-  #    this proves the .sys is well-formed and signable, but the
-  #    resulting binary is NOT usable on anything except a test-signing
-  #    machine (the cert isn't exported).
+  #    this proves the .sys is well-formed and signable. The resulting
+  #    binary is NOT usable on anything except a test-signing machine
+  #    that trusts the exported public cert (ci.yml's driver-tests VM).
   build-driver:
     name: Driver (${{ matrix.platform }})
     runs-on: windows-latest
@@ -452,7 +455,7 @@ jobs:
         platform: [x64, ARM64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Puts MSBuild on PATH. build-driver.ps1 also finds it via
       # vswhere, but this is cheap insurance.
@@ -537,8 +540,23 @@ jobs:
         shell: pwsh
         run: scripts/build-driver.ps1 -Platform ${{ matrix.platform }}
 
+      # The public half only, so the driver-tests VM can trust the
+      # signature. The private key stays in this runner's store and dies
+      # with it.
+      - name: Check the signatures and export the test cert
+        shell: pwsh
+        run: |
+          $out = "driver/windows/build/${{ matrix.platform }}/Release"
+          foreach ($f in 'ghostcom.sys', 'ghostcom.cat', 'ghostcom-port.cat') {
+            $sig = Get-AuthenticodeSignature (Join-Path $out $f)
+            if ($sig.SignerCertificate.Subject -ne 'CN=GhostCOMTestCert') { throw "$f is not signed by GhostCOMTestCert ($($sig.Status))" }
+          }
+          $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=GhostCOMTestCert' | Select-Object -First 1
+          if (-not $cert) { throw 'GhostCOMTestCert not found in CurrentUser\My' }
+          Export-Certificate -Cert $cert -FilePath (Join-Path $out 'GhostCOMTestCert.cer') | Out-Null
+
       - name: Upload driver artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ghostcom-driver-${{ matrix.platform }}
           path: |
@@ -548,5 +566,6 @@ jobs:
             driver/windows/build/${{ matrix.platform }}/Release/ghostcom.pdb
             driver/windows/build/${{ matrix.platform }}/Release/ghostcom-port.inf
             driver/windows/build/${{ matrix.platform }}/Release/ghostcom-port.cat
+            driver/windows/build/${{ matrix.platform }}/Release/GhostCOMTestCert.cer
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}

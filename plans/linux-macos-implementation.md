@@ -76,7 +76,8 @@ open("/dev/ttyGCOM0") ──┐
 | PortBackend method | Linux implementation |
 |---|---|
 | `Handle` | `RawFd` (master fd) wrapped in `Copy + Send + Sync`. Control handle is a separate fd — probably to a `/var/run/ghostcom.sock` registry socket, or a `0` sentinel if we do per-process state. |
-| `IoContext` | Struct containing a wakeup-pipe pair. `cancel_pending_io` writes one byte to the pipe, which our blocking helpers select on alongside the real fd. |
+| `IoContext` | Per-thread state for the blocking helpers (none needed beyond the fd today). |
+| `StopSignal` | An `eventfd` (or a self-pipe). `request_stop` writes to it; the blocking helpers `poll` on it alongside the real fd. Level-triggered: never drain it. |
 | `open_control` | Connect to the control socket, or return a sentinel handle for per-process mode. |
 | `open_companion(idx)` | Look up the master fd by companion index in the registry. |
 | `create_port(port_number)` | `posix_openpt(O_RDWR \| O_NOCTTY)` → `grantpt()` → `unlockpt()` → `ptsname_r()`. Then `symlink(pts_name, "/dev/ttyGCOM<N>")` (requires root or a setuid helper, or we use `/run/ghostcom/ttyGCOM<N>` in a user-writable location). Store {port_number, companion_index, master_fd, pts_path} in the registry. |
@@ -88,7 +89,7 @@ open("/dev/ttyGCOM0") ──┐
 | `wait_signal_change_blocking` | `poll()` on master fd + wakeup-pipe. On master readable (from slave-side TCSETS or modem change), re-snapshot and diff; synthesize `changed_mask`. Alternatively `ioctl(TIOCMIWAIT, CTS\|DSR\|RI\|DCD)` in a thread + termios watcher in another. |
 | `read_blocking` | `read()` on master fd, interruptible via the wakeup pipe (use `ppoll` with the pipe). |
 | `write_blocking` | `write()` on master fd. |
-| `cancel_pending_io` | `write()` one byte to the wakeup pipe. |
+| `request_stop` | `write()` to the eventfd / pipe. |
 
 ### The `/dev/ttyGCOM<N>` discoverability question
 
@@ -125,7 +126,7 @@ current one after each wakeup.
 
 The wakeup-pipe pattern: each `IoContext` holds a `pipe2(O_CLOEXEC)` pair.
 `read_blocking` and `wait_signal_change_blocking` use `ppoll(fds, ...)` with
-both the target fd and the pipe read-end. `cancel_pending_io` writes one
+both the target fd and the stop fd. `request_stop` writes one
 byte to the pipe write-end (from any thread). The poll wakes up, the helper
 returns `IoOutcome::Cancelled`.
 
@@ -178,7 +179,7 @@ Near-identical to Linux, with these deltas:
 | `create_port` | `posix_openpt` + `grantpt` + `unlockpt` + `ptsname`, then create a symlink in `/dev/cu.GhostCOM<N>` (and optionally `/dev/tty.GhostCOM<N>`). Requires root, so creation happens via a privileged helper tool. |
 | `destroy_port` | Remove symlinks, close master. |
 | `wait_signal_change_blocking` | `kqueue` with `EVFILT_READ` on master, `EVFILT_USER` for the wakeup side. Same diff-based change detection as Linux. |
-| `cancel_pending_io` | Trigger the `EVFILT_USER` event. |
+| `request_stop` | Trigger the `EVFILT_USER` event (or write the self-pipe). |
 | `get_signals`/`set_signals` | `termios` + `TIOCMGET`/`TIOCMSET` — the same Unix APIs work on macOS. |
 
 ### Privileged symlink helper

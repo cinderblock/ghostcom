@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use napi::bindgen_prelude::*;
-use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 
 use crate::platform::{Backend, IoOutcome, PortBackend};
@@ -31,20 +31,43 @@ use crate::port::BackendHandle;
 /// Read buffer size — matches the driver's ring buffer default.
 const READ_BUF_SIZE: usize = 64 * 1024;
 
+type StopSignal = <Backend as PortBackend>::StopSignal;
+type IoContext = <Backend as PortBackend>::IoContext;
+
+/// Threadsafe function delivering read chunks to JavaScript.
+///
+/// `CalleeHandled = false` (napi 2's `ErrorStrategy::Fatal`): the JS callback
+/// receives `(buffer)` directly, with no leading error argument. A
+/// callee-handled function would call `(null, buffer)`, and chunk=null would
+/// call push(null), which signals EOF and permanently closes the readable
+/// stream.
+type DataTsfn = ThreadsafeFunction<Buffer, (), Buffer, Status, false>;
+
+/// Threadsafe function delivering read errors to JavaScript as
+/// `(errorString)`. Not callee-handled, for the same reason as [`DataTsfn`].
+type ErrorTsfn = ThreadsafeFunction<String, (), String, Status, false>;
+
+/// Threadsafe function for write completion. Callee-handled (napi 2's
+/// `ErrorStrategy::CalleeHandled`): the JS callback receives `(null)` on
+/// success and `(Error)` on failure, the Node.js stream `_write` convention.
+type WriteTsfn = ThreadsafeFunction<(), (), (), Status, true>;
+
 /// Native stream binding exposed to JavaScript.
 ///
 /// The TypeScript `VirtualPortStream` wraps this to implement `Duplex`.
 #[napi]
 pub struct PortStreamNative {
     handle: BackendHandle,
-    shutdown: Arc<AtomicBool>,
+    /// Shared by the reader and writer threads. Level-triggered, so a
+    /// thread that starts a new I/O after shutdown still sees it.
+    stop: Arc<StopSignal>,
     paused: Arc<AtomicBool>,
     read_thread: Option<JoinHandle<()>>,
-    // Store tsfn references so we can abort them on shutdown.
-    // ErrorStrategy::Fatal: JS callback receives (value) directly, no null error prefix.
-    data_tsfn: Option<ThreadsafeFunction<Buffer, ErrorStrategy::Fatal>>,
+    // Held so shutdown can release them; the read thread holds the other
+    // reference to the data tsfn until it exits.
+    data_tsfn: Option<Arc<DataTsfn>>,
     // Shared with the read thread so it can report errors.
-    error_tsfn: Arc<Mutex<Option<ThreadsafeFunction<String, ErrorStrategy::Fatal>>>>,
+    error_tsfn: Arc<Mutex<Option<ErrorTsfn>>>,
     /*
      * One long-lived writer thread, started on first write.
      *
@@ -63,25 +86,25 @@ pub struct PortStreamNative {
     write_thread: Option<JoinHandle<()>>,
 }
 
-/// A queued write: the bytes, and the callback to settle when done.
+/// One queued write: the bytes, and the JS callback to settle when done.
 struct WriteJob {
     data: Vec<u8>,
-    tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>,
+    tsfn: WriteTsfn,
 }
 
 impl PortStreamNative {
     /// Create a new native stream for the given companion device handle.
-    pub fn new(handle: BackendHandle) -> Self {
-        Self {
+    pub fn new(handle: BackendHandle) -> napi::Result<Self> {
+        Ok(Self {
             handle,
-            shutdown: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(Backend::new_stop_signal()?),
             paused: Arc::new(AtomicBool::new(false)),
             read_thread: None,
             data_tsfn: None,
             error_tsfn: Arc::new(Mutex::new(None)),
             write_tx: None,
             write_thread: None,
-        }
+        })
     }
 }
 
@@ -91,15 +114,17 @@ impl PortStreamNative {
     ///
     /// Called once from the TypeScript constructor.
     #[napi]
-    pub fn on_data(&mut self, callback: JsFunction) -> Result<()> {
-        // ErrorStrategy::Fatal: JS callback receives (buffer) directly.
-        // With CalleeHandled it would receive (null, buffer) and chunk=null would
-        // call push(null) which signals EOF and permanently closes the readable stream.
-        let tsfn: ThreadsafeFunction<Buffer, ErrorStrategy::Fatal> =
-            callback.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))?;
+    pub fn on_data(&mut self, callback: Function<'_, Buffer, ()>) -> Result<()> {
+        // Not callee-handled: JS callback receives (buffer) directly. See DataTsfn.
+        let tsfn: Arc<DataTsfn> = Arc::new(
+            callback
+                .build_threadsafe_function()
+                .callee_handled::<false>()
+                .build_callback(|ctx| Ok(ctx.value))?,
+        );
 
         let handle = self.handle;
-        let shutdown = self.shutdown.clone();
+        let stop = self.stop.clone();
         let paused = self.paused.clone();
         let tsfn_clone = tsfn.clone();
         let error_tsfn = self.error_tsfn.clone();
@@ -107,7 +132,7 @@ impl PortStreamNative {
         let read_thread = thread::Builder::new()
             .name("gcom-reader".into())
             .spawn(move || {
-                Self::read_thread_main(handle, tsfn_clone, error_tsfn, shutdown, paused);
+                Self::read_thread_main(handle, tsfn_clone, error_tsfn, &stop, paused);
             })
             .map_err(|e| {
                 napi::Error::new(
@@ -125,10 +150,12 @@ impl PortStreamNative {
     ///
     /// Must be called before any data arrives (immediately after on_data).
     #[napi]
-    pub fn on_read_error(&mut self, callback: JsFunction) -> Result<()> {
-        // ErrorStrategy::Fatal: JS callback receives (errorString) directly.
-        let tsfn: ThreadsafeFunction<String, ErrorStrategy::Fatal> =
-            callback.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))?;
+    pub fn on_read_error(&mut self, callback: Function<'_, String, ()>) -> Result<()> {
+        // Not callee-handled: JS callback receives (errorString) directly.
+        let tsfn: ErrorTsfn = callback
+            .build_threadsafe_function()
+            .callee_handled::<false>()
+            .build_callback(|ctx| Ok(ctx.value))?;
         *self.error_tsfn.lock().unwrap() = Some(tsfn);
         Ok(())
     }
@@ -138,48 +165,29 @@ impl PortStreamNative {
     /// The callback is invoked when the write completes, following Node.js
     /// convention: callback(null) on success, callback(Error) on failure.
     #[napi]
-    pub fn write(&mut self, chunk: Buffer, callback: JsFunction) -> Result<()> {
+    pub fn write(
+        &mut self,
+        chunk: Buffer,
+        callback: Function<'_, Option<Error>, ()>,
+    ) -> Result<()> {
         let data: Vec<u8> = chunk.to_vec();
 
-        // Use CalleeHandled so the JS callback receives (null) on success
-        // and (Error) on failure — exactly the Node.js stream _write convention.
-        // ctx.value is (), which converts to JS `undefined`; the write callback
-        // ignores the second arg, so (null, undefined) == (null) in practice.
-        let tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled> =
-            callback.create_threadsafe_function(
-                0,
-                |ctx: napi::threadsafe_function::ThreadSafeCallContext<()>| Ok(vec![ctx.value]),
-            )?;
+        // Callee-handled so the JS callback receives (null) on success and
+        // (Error) on failure. ctx.value is (), which napi 3 passes as no
+        // arguments, so success is exactly (null).
+        let tsfn: WriteTsfn = callback
+            .build_threadsafe_function()
+            .callee_handled::<true>()
+            .build_callback(|_ctx| Ok(()))?;
 
-        // Start the writer thread on first use. It owns a single IO
-        // context for its whole lifetime, so per-write cost is just a
-        // channel send.
         if self.write_tx.is_none() {
             let handle = self.handle;
+            let stop = self.stop.clone();
             let (tx, rx) = channel::<WriteJob>();
 
             let thread = thread::Builder::new()
                 .name("gcom-writer".into())
-                .spawn(move || {
-                    // Blocks until the Sender is dropped in shutdown().
-                    while let Ok(job) = rx.recv() {
-                        let result = Self::do_write(handle, &job.data);
-                        match result {
-                            Ok(()) => {
-                                job.tsfn.call(Ok(()), ThreadsafeFunctionCallMode::NonBlocking);
-                            }
-                            Err(e) => {
-                                job.tsfn.call(
-                                    Err(napi::Error::new(
-                                        napi::Status::GenericFailure,
-                                        e.to_string(),
-                                    )),
-                                    ThreadsafeFunctionCallMode::NonBlocking,
-                                );
-                            }
-                        }
-                    }
-                })
+                .spawn(move || Self::write_thread_main(handle, &stop, rx))
                 .map_err(|e| {
                     napi::Error::new(
                         napi::Status::GenericFailure,
@@ -191,7 +199,6 @@ impl PortStreamNative {
             self.write_thread = Some(thread);
         }
 
-        // Unwrap is safe: the branch above guarantees Some.
         self.write_tx
             .as_ref()
             .unwrap()
@@ -218,48 +225,39 @@ impl PortStreamNative {
         self.paused.store(false, Ordering::Release);
     }
 
-    /// Shut down the stream: cancel pending I/O, join threads.
+    /// Shut down the stream: stop the reader and writer, join them, and
+    /// release the JS callbacks.
     #[napi]
     pub fn shutdown(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
+        // Each thread cancels its own pending I/O when it sees this, and
+        // any I/O it starts afterwards returns at once.
+        Backend::request_stop(&self.stop);
 
-        /* Cancel REPEATEDLY until the reader exits, not once.
-         *
-         * A single cancel here can land in the window between the
-         * reader's shutdown check and the read it then issues, cancel
-         * nothing, and leave that read pending forever with no one to
-         * cancel it — which deadlocks the join below on the JS thread
-         * and wedges the entire process. See cancel_and_join. */
         if let Some(thread) = self.read_thread.take() {
-            crate::platform::cancel_and_join(self.handle, thread, "stream read thread");
+            let _ = thread.join();
         }
 
-        /* Dropping the sender ends the writer thread's recv() loop.
-         * Join before aborting tsfns so any in-flight write settles its
-         * callback first.
-         *
-         * The writer has the same exposure: recv() drains jobs already
-         * queued, so a write can be issued after the cancel above. */
+        // Dropping the sender ends the writer's recv() loop once the queue
+        // is drained. Jobs still queued fail fast against the stop signal
+        // and settle their callbacks with an error.
         self.write_tx.take();
         if let Some(thread) = self.write_thread.take() {
-            crate::platform::cancel_and_join(self.handle, thread, "stream write thread");
+            let _ = thread.join();
         }
 
-        // Abort the tsfn references so the process can exit.
-        if let Some(tsfn) = self.data_tsfn.take() {
-            tsfn.abort().ok();
-        }
-        if let Some(tsfn) = self.error_tsfn.lock().unwrap().take() {
-            tsfn.abort().ok();
-        }
+        // Both threads are joined, so these are the last references.
+        // Dropping a threadsafe function releases it, which lets the
+        // process exit.
+        self.data_tsfn.take();
+        self.error_tsfn.lock().unwrap().take();
     }
 
     /// The read thread's main loop.
     fn read_thread_main(
         handle: BackendHandle,
-        tsfn: ThreadsafeFunction<Buffer, ErrorStrategy::Fatal>,
-        error_tsfn: Arc<Mutex<Option<ThreadsafeFunction<String, ErrorStrategy::Fatal>>>>,
-        shutdown: Arc<AtomicBool>,
+        tsfn: Arc<DataTsfn>,
+        error_tsfn: Arc<Mutex<Option<ErrorTsfn>>>,
+        stop: &StopSignal,
         paused: Arc<AtomicBool>,
     ) {
         let mut ctx = match Backend::new_io_context() {
@@ -272,36 +270,29 @@ impl PortStreamNative {
 
         let mut buffer = vec![0u8; READ_BUF_SIZE];
 
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-
+        while !Backend::is_stop_requested(stop) {
             // If paused (backpressure), spin-wait with a brief sleep.
             while paused.load(Ordering::Acquire) {
-                if shutdown.load(Ordering::Acquire) {
+                if Backend::is_stop_requested(stop) {
                     return;
                 }
                 thread::sleep(std::time::Duration::from_millis(1));
             }
 
-            match Backend::read_blocking(handle, &mut ctx, &mut buffer) {
+            match Backend::read_blocking(handle, &mut ctx, stop, &mut buffer) {
                 Ok(IoOutcome::Completed(n)) if n > 0 => {
                     let chunk = Buffer::from(&buffer[..n]);
-                    // ErrorStrategy::Fatal: call takes value directly.
+                    // Not callee-handled: call takes the value directly.
                     tsfn.call(chunk, ThreadsafeFunctionCallMode::NonBlocking);
                 }
                 Ok(IoOutcome::Completed(_)) => {
-                    // Zero-byte read. Treat as no-op and loop.
+                    // Zero-byte read — no data yet, loop around.
                 }
-                Ok(IoOutcome::Cancelled) => {
-                    // Shutdown path (or spurious cancel) — re-check flag.
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                }
+                // Stopped (the loop condition exits) or cancelled by
+                // someone else (read again).
+                Ok(IoOutcome::Cancelled) => {}
                 Err(e) => {
-                    if shutdown.load(Ordering::Acquire) {
+                    if Backend::is_stop_requested(stop) {
                         break;
                     }
                     let msg = format!("ghostcom read error: {e}");
@@ -317,28 +308,65 @@ impl PortStreamNative {
         }
     }
 
+    /// The write thread's main loop: perform queued writes in order and
+    /// settle each one's callback.
+    fn write_thread_main(
+        handle: BackendHandle,
+        stop: &StopSignal,
+        rx: std::sync::mpsc::Receiver<WriteJob>,
+    ) {
+        // One I/O context for the thread's lifetime, not one per write.
+        let mut ctx = Backend::new_io_context();
+        while let Ok(job) = rx.recv() {
+            let result = match ctx.as_mut() {
+                Ok(ctx) => Self::do_write(handle, ctx, stop, &job.data),
+                Err(e) => Err(napi::Error::new(
+                    napi::Status::GenericFailure,
+                    format!("write thread has no I/O context: {e}"),
+                )),
+            };
+            job.tsfn
+                .call(result, ThreadsafeFunctionCallMode::NonBlocking);
+        }
+    }
+
     /// Perform a write of ALL bytes in `data`.
     ///
     /// The driver's ring buffer has finite capacity. A single write may
     /// accept fewer bytes than requested when the ring is nearly full.
-    /// This function retries until every byte is written or an error
-    /// occurs, so callers always get a fully-written guarantee.
-    fn do_write(handle: BackendHandle, data: &[u8]) -> napi::Result<()> {
-        let mut ctx = Backend::new_io_context()?;
+    /// This function retries until every byte is written, an error
+    /// occurs, or the stream is shut down.
+    fn do_write(
+        handle: BackendHandle,
+        ctx: &mut IoContext,
+        stop: &StopSignal,
+        data: &[u8],
+    ) -> napi::Result<()> {
         let mut offset = 0usize;
 
-        while offset < data.len() {
-            let written = Backend::write_blocking(handle, &mut ctx, &data[offset..])?;
-
-            if written == 0 {
-                // Kernel accepted 0 bytes — ring full and no progress.
-                // Yield briefly and retry rather than spinning hard.
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            } else {
-                offset += written;
+        while offset < data.len() && !Backend::is_stop_requested(stop) {
+            match Backend::write_blocking(handle, ctx, stop, &data[offset..])? {
+                IoOutcome::Completed(0) => {
+                    // Kernel accepted 0 bytes — ring full and no progress.
+                    // Yield briefly and retry rather than spinning hard.
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                IoOutcome::Completed(written) => offset += written,
+                // Stopped (the loop condition exits) or cancelled by
+                // someone else (write the rest again).
+                IoOutcome::Cancelled => {}
             }
         }
 
+        if offset < data.len() {
+            return Err(napi::Error::new(
+                napi::Status::GenericFailure,
+                format!(
+                    "write interrupted by stream shutdown after {offset} of {} bytes",
+                    data.len()
+                ),
+            ));
+        }
         Ok(())
     }
 }

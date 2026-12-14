@@ -2,7 +2,7 @@
 //! stream, and signal watcher for a single virtual port.
 //!
 //! The handle is shared (by copy) between the read thread, the write
-//! worker threads, and the signal watcher thread. The platform `Backend`
+//! thread, and the signal watcher thread. The platform `Backend`
 //! is responsible for ensuring this is safe (on Windows, kernel handles
 //! are thread-safe; on Unix, raw fds are).
 
@@ -11,7 +11,7 @@ use napi_derive::napi;
 
 use crate::error;
 use crate::platform::{Backend, PortBackend};
-use crate::signals::{RawSignalStateJs, SignalWatcher};
+use crate::signals::{RawSignalStateJs, SignalTsfn, SignalWatcher};
 use crate::stream::PortStreamNative;
 
 /// Type alias for the platform-specific device handle.
@@ -36,8 +36,8 @@ pub struct NativePort {
 /// pair in the driver.
 #[napi]
 pub fn open_port(companion_index: u32) -> Result<NativePort> {
-    let handle =
-        Backend::open_companion(companion_index).map_err(|_| error::invalid_companion(companion_index))?;
+    let handle = Backend::open_companion(companion_index)
+        .map_err(|_| error::invalid_companion(companion_index))?;
 
     Ok(NativePort {
         handle,
@@ -55,7 +55,7 @@ impl NativePort {
     /// wraps as a `Duplex`.
     #[napi]
     pub fn create_stream(&mut self) -> Result<PortStreamNative> {
-        Ok(PortStreamNative::new(self.handle))
+        PortStreamNative::new(self.handle)
     }
 
     /// Start signal change notifications.
@@ -63,7 +63,7 @@ impl NativePort {
     /// The callback is invoked on the JS event loop thread whenever
     /// the COM-side application changes any serial configuration.
     #[napi]
-    pub fn on_signal_change(&mut self, callback: JsFunction) -> Result<()> {
+    pub fn on_signal_change(&mut self, callback: Function<'_, RawSignalStateJs, ()>) -> Result<()> {
         if self.signal_watcher.is_some() {
             return Err(napi::Error::new(
                 napi::Status::GenericFailure,
@@ -71,20 +71,15 @@ impl NativePort {
             ));
         }
 
-        // ErrorStrategy::Fatal: JS callback receives (RawSignalState) directly.
-        // CalleeHandled would produce (null, RawSignalState) and the signal
+        // Not callee-handled: JS callback receives (RawSignalState) directly.
+        // Callee-handled would produce (null, RawSignalState) and the signal
         // state would be silently discarded by the TypeScript callback.
-        let tsfn: napi::threadsafe_function::ThreadsafeFunction<
-            RawSignalStateJs,
-            napi::threadsafe_function::ErrorStrategy::Fatal,
-        > = callback.create_threadsafe_function(
-            0,
-            |ctx: napi::threadsafe_function::ThreadSafeCallContext<RawSignalStateJs>| {
-                Ok(vec![ctx.value])
-            },
-        )?;
+        let tsfn: SignalTsfn = callback
+            .build_threadsafe_function()
+            .callee_handled::<false>()
+            .build_callback(|ctx| Ok(ctx.value))?;
 
-        self.signal_watcher = Some(SignalWatcher::start(self.handle, tsfn));
+        self.signal_watcher = Some(SignalWatcher::start(self.handle, tsfn)?);
         Ok(())
     }
 

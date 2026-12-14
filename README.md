@@ -355,8 +355,11 @@ a throwaway self-signed certificate (`GhostCOMTestCert`) and signs the
 bcdedit /set testsigning on   # reboot required; Secure Boot must be OFF
 ```
 
-CI does the same with a cert that never leaves the runner, which proves
-the driver is well-formed and signable — nothing more.
+CI does the same with a throwaway cert whose private key never leaves
+the runner, which proves the driver is well-formed and signable —
+nothing more. Only the public half is exported, so CI's `driver-tests`
+job can install the x64 build in a test-signing VM on a self-hosted
+runner and run the test suite against it.
 
 **To actually distribute**, all of this still has to be done:
 

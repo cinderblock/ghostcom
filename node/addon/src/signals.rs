@@ -8,16 +8,26 @@
 //! Platform specifics (overlapped I/O on Windows, `TIOCMIWAIT` on Linux,
 //! etc.) are hidden behind `Backend::wait_signal_change_blocking`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::Status;
 use napi_derive::napi;
 
 use crate::platform::{Backend, IoOutcome, PortBackend};
 use crate::port::BackendHandle;
 use crate::wire::GcomSignalState;
+
+/// Threadsafe function delivering signal snapshots to JavaScript.
+///
+/// `CalleeHandled = false` (napi 2's `ErrorStrategy::Fatal`): the JS
+/// callback receives `(RawSignalState)` directly, with no leading error
+/// argument. A callee-handled function would call `(null, RawSignalState)`
+/// and the TypeScript callback would silently discard the state.
+pub type SignalTsfn = ThreadsafeFunction<RawSignalStateJs, (), RawSignalStateJs, Status, false>;
+
+type StopSignal = <Backend as PortBackend>::StopSignal;
 
 /// Raw signal state object passed to JavaScript.
 ///
@@ -75,9 +85,7 @@ impl From<&GcomSignalState> for RawSignalStateJs {
 
 /// Managed signal notification thread.
 pub struct SignalWatcher {
-    /// Handle copy used solely for cancellation on shutdown.
-    handle: BackendHandle,
-    shutdown: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -87,91 +95,62 @@ impl SignalWatcher {
     /// `handle` must be a valid handle to a companion device opened in
     /// a mode that supports `wait_signal_change_blocking`.
     ///
-    /// `callback` is a `ThreadsafeFunction` that will be called on the
-    /// JS event loop thread whenever a signal changes.
-    ///
-    /// Using `ErrorStrategy::Fatal`: the JS callback receives
-    /// `(RawSignalState)` directly instead of the `(null, RawSignalState)`
-    /// that `CalleeHandled` would produce. With `CalleeHandled` the
-    /// TypeScript callback's first argument would be `null` and the signal
-    /// state silently discarded.
-    pub fn start(
-        handle: BackendHandle,
-        callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-    ) -> Self {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_clone = shutdown.clone();
+    /// `callback` is called on the JS event loop thread whenever a signal
+    /// changes. See [`SignalTsfn`] for its calling convention.
+    pub fn start(handle: BackendHandle, callback: SignalTsfn) -> napi::Result<Self> {
+        let stop = Arc::new(Backend::new_stop_signal()?);
+        let thread_stop = stop.clone();
 
         let thread = thread::Builder::new()
             .name("gcom-signal-watcher".into())
             .spawn(move || {
-                Self::thread_main(handle, callback, shutdown_clone);
+                Self::thread_main(handle, callback, &thread_stop);
             })
-            .expect("failed to spawn signal watcher thread");
+            .map_err(|e| {
+                napi::Error::new(
+                    napi::Status::GenericFailure,
+                    format!("Failed to spawn signal watcher thread: {e}"),
+                )
+            })?;
 
-        Self {
-            handle,
-            shutdown,
+        Ok(Self {
+            stop,
             thread: Some(thread),
-        }
+        })
     }
 
-    /// Signal the thread to shut down and wait for it to exit.
+    /// Tell the thread to stop and wait for it to exit. The stop signal
+    /// stays set, so the thread returns whether it is mid-wait or about to
+    /// start one; see the stop contract on `PortBackend`.
     pub fn stop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-
-        /* Cancel any blocked wait_signal_change_blocking so the thread
-         * unblocks immediately. Without this the thread would block
-         * until the next signal change (possibly never).
-         *
-         * Cancel REPEATEDLY, not once. A single cancel closes the case
-         * where the wait is already pending, which is what ISSUES.md's
-         * "Signal watcher thread hangs on shutdown" fixed — but not the
-         * race where the cancel lands just before the thread issues its
-         * next wait. That wait then pends forever and the join below
-         * deadlocks the JS thread. Same shape as the stream reader; see
-         * cancel_and_join. */
+        Backend::request_stop(&self.stop);
         if let Some(thread) = self.thread.take() {
-            crate::platform::cancel_and_join(self.handle, thread, "signal watcher thread");
+            let _ = thread.join();
         }
     }
 
     /// The thread's main loop.
-    fn thread_main(
-        handle: BackendHandle,
-        callback: ThreadsafeFunction<RawSignalStateJs, ErrorStrategy::Fatal>,
-        shutdown: Arc<AtomicBool>,
-    ) {
+    fn thread_main(handle: BackendHandle, callback: SignalTsfn, stop: &StopSignal) {
         let mut ctx = match Backend::new_io_context() {
             Ok(c) => c,
             Err(e) => {
-                eprintln!(
-                    "ghostcom: failed to create I/O context for signal watcher: {e}"
-                );
+                eprintln!("ghostcom: failed to create I/O context for signal watcher: {e}");
                 return;
             }
         };
 
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-
-            match Backend::wait_signal_change_blocking(handle, &mut ctx) {
+        while !Backend::is_stop_requested(stop) {
+            match Backend::wait_signal_change_blocking(handle, &mut ctx, stop) {
                 Ok(IoOutcome::Completed(state)) => {
                     let js_state = RawSignalStateJs::from(&state);
-                    // ErrorStrategy::Fatal: call takes value directly.
+                    // Not callee-handled: call takes the value directly.
                     callback.call(js_state, ThreadsafeFunctionCallMode::NonBlocking);
                 }
-                Ok(IoOutcome::Cancelled) => {
-                    // Either explicit shutdown or a spurious cancel —
-                    // loop and re-check the shutdown flag.
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                }
+                // Stopped (the loop condition exits) or cancelled by
+                // someone else (wait again).
+                Ok(IoOutcome::Cancelled) => {}
                 Err(e) => {
-                    if shutdown.load(Ordering::Acquire) {
+                    if Backend::is_stop_requested(stop) {
                         break;
                     }
                     eprintln!("ghostcom: signal watcher error: {e}");

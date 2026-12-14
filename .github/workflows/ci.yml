@@ -1,8 +1,9 @@
 name: CI
 
-# Safe, non-destructive build & typecheck pass for every push and PR.
-# All the actual work lives in the reusable build.yml so that CI and
-# release builds go through an identical path.
+# Build & typecheck on every push and PR, then test the driver for real
+# in a throwaway VM on blackhole. All the build work lives in the
+# reusable build.yml so that CI and release builds go through an
+# identical path.
 #
 # Binaries from every successful run are uploaded as workflow artifacts
 # (x64 and ARM64, addon and driver). They expire after the retention
@@ -30,3 +31,108 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       retention-days: 14
+
+  # Installs the driver in a throwaway Hyper-V VM on blackhole (test-signing
+  # on, reset from a golden image every job; see cinderblock/ops
+  # plans/blackhole-windows-ci-vm.md) and runs the driver-backed tests.
+  #
+  # Fork PRs never get here: the repo requires approval for outside
+  # contributors, and this `if` skips them as well, so untrusted code never
+  # runs on blackhole.
+  driver-tests:
+    name: Driver tests
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, windows, x64, testsigning]
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      # build.yml uploads node/addon/<file> and node/dist/, which the
+      # artifact stores relative to node/.
+      - uses: actions/download-artifact@v8
+        with:
+          name: ghostcom-addon-x64
+          path: node
+
+      # ts/control.ts and ts/port.ts require() the plain ghostcom.node.
+      - name: Name the addon as the package loads it
+        shell: pwsh
+        run: Copy-Item node/addon/ghostcom.win32-x64-msvc.node node/addon/ghostcom.node
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ghostcom-driver-x64
+          path: driver/windows/build/x64/Release
+
+      # The driver is signed with a throwaway GhostCOMTestCert made on the
+      # build runner; only its public half travels with the build.
+      - name: Trust the build's test cert
+        shell: pwsh
+        run: |
+          $cer = 'driver/windows/build/x64/Release/GhostCOMTestCert.cer'
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+
+      - name: Install the driver
+        shell: pwsh
+        run: ./scripts/install-driver.ps1
+
+      - name: Driver is loaded
+        shell: pwsh
+        run: |
+          sc.exe query GhostCOM
+          if ((Get-Service GhostCOM).Status -ne 'Running') { throw 'GhostCOM service is not running' }
+          Get-PnpDevice | Where-Object FriendlyName -match GhostCOM | Format-Table Status, InstanceId, FriendlyName -AutoSize
+          node -e "if (!require('./node/addon/ghostcom.node').isDriverAvailable()) throw new Error('addon cannot reach the driver')"
+
+      - run: bun install
+
+      # The gate: the end-to-end data and signal paths must pass.
+      #
+      # NonInteractive: under the default pwsh shell a Ctrl+Break during the
+      # test dropped PowerShell into its debugger ("Entering debug mode"),
+      # which waited on stdin until the job timed out.
+      - name: End-to-end tests
+        run: bun test node/tests/e2e.test.ts --timeout 30000
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 10
+
+      # The whole suite, through the same runner as a local or Hyper-V run
+      # (one file at a time, orphan reaping, crash breadcrumbs). Some files
+      # fail today for known, tracked reasons (ISSUES.md; plans/
+      # driver-test-vm.md), so this step reports without gating yet: it
+      # shows as failed-but-continued on the run, and the per-file JUnit
+      # results are uploaded below.
+      - name: Full test suite (not yet gating)
+        id: suite
+        continue-on-error: true
+        run: bun run scripts/run-tests.ts
+        shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
+        timeout-minutes: 50
+        env:
+          GCOM_SKIP_ALLURE_REPORT: "1"
+
+      - name: Summarize the full suite
+        if: always() && steps.suite.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem allure-results -Filter *.xml -ErrorAction SilentlyContinue
+          if (-not $files) { "No JUnit results were written." >> $env:GITHUB_STEP_SUMMARY; exit 0 }
+          "### Full test suite: $('${{ steps.suite.outcome }}')" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "| File | Tests | Failures | Errors |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---|---|---|" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($f in $files) {
+            [xml]$x = Get-Content $f.FullName -Raw
+            $s = if ($x.testsuites) { $x.testsuites } else { $x.testsuite }
+            "| $($f.BaseName) | $($s.tests) | $($s.failures) | $($s.errors) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.suite.outcome != 'skipped'
+        with:
+          name: driver-test-results
+          path: allure-results/
+          if-no-files-found: warn
+          retention-days: 14

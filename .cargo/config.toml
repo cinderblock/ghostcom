@@ -1,0 +1,14 @@
+# Link the C runtime statically into every MSVC build in this repo.
+#
+# Without it ghostcom.node imports VCRUNTIME140.dll and fails to load
+# ("The specified module could not be found") on machines without the
+# Visual C++ redistributable, including the blackhole CI test VMs.
+# About +92 KiB on the addon. The Rust CLI gets the same benefit.
+#
+# A RUSTFLAGS environment variable replaces these flags entirely, so any
+# CI step that sets RUSTFLAGS must include +crt-static itself.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

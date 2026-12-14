@@ -2413,6 +2413,14 @@ Everything cheap was wrong first, so the order matters:
 
 ### The fix
 
+> **Superseded 2026-12-14.** The same race was found independently on
+> the blackhole CI VMs and fixed in ghostcom#4 (`3fd7f7d`) with a
+> level-triggered stop event that each worker waits on alongside its
+> I/O, so there is no window to retry around. Merging origin into the
+> monorepo replaced `cancel_and_join` with that design, as
+> `PortBackend::StopSignal` (`request_stop` / `is_stop_requested`; the
+> blocking calls take the signal). `cancel_pending_io` is gone.
+
 `platform::cancel_and_join()` — re-issue the cancel until the thread is
 observed finished, rather than once. Sufficient because the worker
 re-checks the flag before every operation, so once the flag is set it

@@ -56,15 +56,17 @@ compile_error!(
 
 /// Outcome of a blocking read or signal-wait call.
 ///
-/// Platforms report cancellation (via `cancel_pending_io`) as a distinct
-/// variant so callers can distinguish "no data, try again" from "we were
-/// asked to shut down".
+/// Platforms report a stop (via `request_stop`) or an otherwise cancelled
+/// operation as a distinct variant, so callers can tell "no data, try
+/// again" from "we were asked to shut down".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoOutcome<T> {
     /// Operation completed with a payload (bytes transferred, signal state, ...).
     Completed(T),
-    /// Operation was cancelled, typically via `cancel_pending_io`.
-    /// The caller should check its shutdown flag and loop or exit.
+    /// Operation was cancelled, typically because stop was requested.
+    /// By the time this is returned the operation has fully finished, so
+    /// any buffer it was writing into is free. The caller should check
+    /// `is_stop_requested` and loop or exit.
     Cancelled,
 }
 
@@ -82,15 +84,21 @@ pub enum IoOutcome<T> {
 ///   is responsible for calling `close` exactly once when done.
 /// - Handles are `Copy`, so they can be shared across threads freely — but
 ///   the *resource* they refer to is still owned. Only close from one place.
-/// - `cancel_pending_io` is safe to call from any thread with the handle.
 ///
-/// ## Blocking / cancellation contract
+/// ## Blocking / stop contract
 ///
 /// The three blocking operations (`read_blocking`, `write_blocking`,
-/// `wait_signal_change_blocking`) hold the calling thread until they either
-/// complete or are cancelled via `cancel_pending_io(handle)` from another
-/// thread. Cancellation returns `Ok(IoOutcome::Cancelled)` rather than an
-/// error — cancellation is a normal shutdown path, not a failure.
+/// `wait_signal_change_blocking`) take a [`PortBackend::StopSignal`] and
+/// hold the calling thread until they either complete or the stop signal
+/// is set from another thread. A stop returns `Ok(IoOutcome::Cancelled)`
+/// rather than an error: stopping is a normal shutdown path, not a failure.
+///
+/// The stop signal is *level-triggered*: once set it stays set, and a
+/// blocking call started after `request_stop` returns `Cancelled` at once.
+/// That is what makes shutdown race-free. The earlier design (a flag plus
+/// a one-shot `CancelIoEx`) lost the race whenever the worker issued its
+/// next I/O just after the cancel: that I/O pended forever and the join
+/// wedged the JS thread (see ATTEMPTS.md, 2026-08 and 2026-12-08).
 pub trait PortBackend {
     /// Opaque platform handle. Must be cheap to copy so worker threads can
     /// each hold their own.
@@ -102,6 +110,11 @@ pub trait PortBackend {
     ///
     /// Unit-struct is valid if the platform has no per-call state.
     type IoContext: Send;
+
+    /// Level-triggered stop request shared between a worker thread and
+    /// whoever stops it (a Windows manual-reset event, a Unix eventfd or
+    /// self-pipe). One per worker group; wrap it in an `Arc` to share.
+    type StopSignal: Send + Sync;
 
     // ── Device lifecycle ─────────────────────────────────────────
 
@@ -122,12 +135,17 @@ pub trait PortBackend {
     /// Is this handle still open / usable?
     fn is_valid(handle: Self::Handle) -> bool;
 
-    /// Request cancellation of any pending blocking I/O on this handle.
-    ///
-    /// Used from shutdown paths to wake up threads blocked in
-    /// `read_blocking` or `wait_signal_change_blocking`. Best-effort;
-    /// errors are swallowed. Safe to call from any thread.
-    fn cancel_pending_io(handle: Self::Handle);
+    // ── Stopping worker threads ──────────────────────────────────
+
+    /// Create a stop signal, initially not set.
+    fn new_stop_signal() -> napi::Result<Self::StopSignal>;
+
+    /// Set the stop signal. Every blocking call waiting on it, now or
+    /// later, returns `IoOutcome::Cancelled`. Safe from any thread.
+    fn request_stop(stop: &Self::StopSignal);
+
+    /// Has `request_stop` been called?
+    fn is_stop_requested(stop: &Self::StopSignal) -> bool;
 
     // ── Availability / version probe ─────────────────────────────
 
@@ -148,10 +166,8 @@ pub trait PortBackend {
     // ── Control-device operations (synchronous) ──────────────────
 
     /// Allocate a new virtual COM port pair in the driver.
-    fn create_port(
-        control: Self::Handle,
-        port_number: u32,
-    ) -> napi::Result<GcomCreatePortResponse>;
+    fn create_port(control: Self::Handle, port_number: u32)
+        -> napi::Result<GcomCreatePortResponse>;
 
     /// Tear down an existing port pair.
     fn destroy_port(control: Self::Handle, companion_index: u32) -> napi::Result<()>;
@@ -199,103 +215,31 @@ pub trait PortBackend {
     /// Called once per worker thread at startup.
     fn new_io_context() -> napi::Result<Self::IoContext>;
 
-    // ── Companion-device operations (blocking, cancellable) ──────
+    // ── Companion-device operations (blocking, stoppable) ────────
 
-    /// Block until the COM side changes any signal, or `cancel_pending_io`
-    /// is invoked on the handle.
+    /// Block until the COM side changes any signal, or `stop` is set.
     fn wait_signal_change_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
     ) -> napi::Result<IoOutcome<GcomSignalState>>;
 
-    /// Block until data is available, reading into `buf`. Returns the
-    /// number of bytes read.
+    /// Block until data is available, reading into `buf`, or `stop` is
+    /// set. Returns the number of bytes read.
     fn read_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
         buf: &mut [u8],
     ) -> napi::Result<IoOutcome<usize>>;
 
-    /// Write some or all of `data`. May write fewer bytes than requested
-    /// when the kernel buffer is nearly full — callers must loop until
-    /// all bytes are written.
-    ///
-    /// Unlike reads, writes are not expected to be cancellable in the
-    /// middle; partial writes still return `Completed(n)`.
+    /// Write some or all of `data`, or give up when `stop` is set. May
+    /// write fewer bytes than requested when the kernel buffer is nearly
+    /// full: callers must loop until all bytes are written.
     fn write_blocking(
         companion: Self::Handle,
         ctx: &mut Self::IoContext,
+        stop: &Self::StopSignal,
         data: &[u8],
-    ) -> napi::Result<usize>;
-}
-
-/// Stop a worker thread that may be blocked in a cancellable wait,
-/// re-issuing the cancel until the thread actually exits.
-///
-/// ## The race this exists to close
-///
-/// Every worker here has the shape:
-///
-/// ```ignore
-/// loop {
-///     if shutdown.load(Acquire) { break; }   // (A)
-///     Backend::read_blocking(...)            // (B)
-/// }
-/// ```
-///
-/// and teardown used to be:
-///
-/// ```ignore
-/// shutdown.store(true, Release);
-/// Backend::cancel_pending_io(handle);        // one shot
-/// thread.join();                             // forever
-/// ```
-///
-/// `CancelIoEx` only cancels I/O that is *already pending*. If the worker
-/// evaluates (A) as false and is then preempted, the cancel lands with
-/// nothing pending and does nothing; the worker resumes, issues (B), and
-/// that operation pends with no one left to cancel it. If the peer never
-/// writes — the normal case at teardown — the wait is infinite and
-/// `join()` blocks the JS thread forever. The event loop is gone at that
-/// point, so no test timeout, no reporter flush, no process exit: the
-/// whole run wedges at 0% CPU.
-///
-/// Measured on a virtual COM port: ~1 run in 7 of `compat.test.ts`, in
-/// the `afterEach` following the test that deliberately leaves a pending
-/// overlapped read. Adding tracing to the teardown made it disappear,
-/// which is the signature of exactly this kind of narrow window.
-///
-/// ## Why retrying is sufficient
-///
-/// The worker re-checks the flag before *every* operation, so once the
-/// flag is set it can issue at most one more I/O. Re-issuing the cancel
-/// until the thread is observed finished is therefore guaranteed to
-/// catch that last operation, whenever it lands.
-///
-/// The bound is a diagnostic, not a correctness device: exceeding it
-/// means the I/O was not cancellable at all, which is a different bug.
-/// We fall through to `join()` so the failure stays visible rather than
-/// being silently converted into a leaked thread.
-pub fn cancel_and_join<T>(
-    handle: <Backend as PortBackend>::Handle,
-    thread: std::thread::JoinHandle<T>,
-    what: &str,
-) {
-    const POLL: std::time::Duration = std::time::Duration::from_millis(2);
-    const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-    let start = std::time::Instant::now();
-    while !thread.is_finished() {
-        Backend::cancel_pending_io(handle);
-        if start.elapsed() > LIMIT {
-            eprintln!(
-                "ghostcom: {what} did not exit within {:?} of repeated cancellation; \
-                 joining anyway (its I/O may not be cancellable)",
-                LIMIT
-            );
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
-    let _ = thread.join();
+    ) -> napi::Result<IoOutcome<usize>>;
 }

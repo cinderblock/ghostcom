@@ -477,7 +477,9 @@ loop, no test timeout, no reporter flush, no exit, and `Stop-Process`
 cannot touch a thread in a kernel wait.
 
 All three workers had it (stream reader, stream writer, signal watcher).
-Fixed by `platform::cancel_and_join()`, which re-issues the cancel until
+(Since replaced, 2026-12-14, by the level-triggered `PortBackend::StopSignal`
+from origin's ghostcom#4; see ATTEMPTS.md.) Fixed by
+`platform::cancel_and_join()`, which re-issues the cancel until
 the thread is observed finished -- sufficient because a worker re-checks
 the flag before every operation, so it can issue at most one more I/O.
 

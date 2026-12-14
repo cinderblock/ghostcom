@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]
+  # The Node addon and the Rust crate both use the `windows` crate and
+  # deliberately pin the same version (see rust/Cargo.toml), so they
+  # update together in one PR.
+  - package-ecosystem: cargo
+    directories:
+      - /node/addon
+      - /rust
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ["*"]
