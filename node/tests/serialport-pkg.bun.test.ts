@@ -10,23 +10,27 @@
  *   `serialport` uses `ReadFileEx` + APC + `uv_async_send` on its
  *   internal worker thread. Under Bun, `uv_async_send` from a raw
  *   `CreateThread` thread does NOT wake Bun's event loop (see
- *   ISSUES.md § `serialport` + Bun). As a result, every test that
- *   depends on the `'data'` event is expected to FAIL under Bun today.
+ *   ISSUES.md § `serialport` + Bun). As a result, serialport callbacks
+ *   delivered from that thread never reach JS under Bun.
  *
- *   We keep this file in the suite so that the day Bun fixes the
- *   uv_async_send behaviour, these tests start passing and we notice
- *   immediately — no action required on our part other than "watch
- *   the report".
+ *   The tests that hit the bug are marked failing (`failingInBun`):
+ *   they pass while Bun is broken, so the suite can gate CI, and the
+ *   day Bun fixes uv_async_send they fail with "marked as failing but
+ *   it passed". That is the signal to make them plain `it` again. Each
+ *   one bounds its own wait, because Bun does not count a timeout as an
+ *   expected failure.
  *
- * Expected outcome today (Bun 1.3.x):
+ * Outcome measured on the blackhole CI VMs (2026-12-14):
  *   ✓ "open + close"             passes (CreateFile/CloseHandle path)
- *   ✓ "COM → companion"          passes (serialport writes; companion's
- *                                  own native TSFN delivers data)
+ *   ✗ "COM → companion"          FAILS: serialport's write() callback
+ *                                  never fires (it is reported from
+ *                                  serialport's thread — the
+ *                                  uv_async_send bug). Passes under
+ *                                  Node (serialport-pkg.node.test.mjs).
  *   ✗ "companion → COM"          FAILS (serialport's 'data' event never
  *                                  fires — the uv_async_send bug)
- *   ✗ "signal round-trip"        FAILS for DTR/RTS readback via
- *                                  serialport callback (same root cause
- *                                  on IOCTL completion via APC).
+ *   ✓ "signal round-trip"        passes (set() completes, and the
+ *                                  companion side uses our own TSFN).
  *
  * Requires: GhostCOM driver installed, `dist/` built (`bun run build`),
  *           addon built (`bun run build:addon`).
@@ -88,6 +92,11 @@ let SerialPort: SerialPortCtor;
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+/** Tests that fail under Bun today because of the uv_async_send bug.
+ *  Skipped, not "failing", when the prerequisites are missing: a
+ *  skipped body would otherwise count as an unexpected pass. */
+const failingInBun = SKIP_MSG ? it.skip : it.failing;
 
 /** Race a promise against a timeout. Resolves to `null` on timeout. */
 async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
@@ -209,20 +218,27 @@ describe("serialport (npm) — Bun regression tracker", () => {
   // ════════════════════════════════════════════════════════════════════
   // 2. COM → companion: serialport WRITES, companion READS.
   //    The read path on the companion side uses our own NAPI TSFN,
-  //    which works correctly in Bun. Expected to PASS in Bun today.
+  //    which works in Bun, but serialport's write() callback is
+  //    delivered from its own thread and never fires in Bun: the test
+  //    used to hang until bun's 30 s timeout. Expected FAIL in Bun.
   // ════════════════════════════════════════════════════════════════════
 
-  it("COM → companion: serialport.write() delivers bytes to the companion stream", async () => {
-    if (SKIP_MSG) { console.log(SKIP_MSG); return; }
+  failingInBun("COM → companion: serialport.write() delivers bytes to the companion stream  [expected FAIL in Bun]", async () => {
 
     const MSG = "Pong from serialport!\r\n";
 
     const received: Buffer[] = [];
     port.stream.on("data", (chunk: Buffer) => received.push(chunk));
 
-    await new Promise<void>((res, rej) =>
-      sp!.write(MSG, err => (err ? rej(err) : res())),
+    // Bounded: `.failing` treats a timeout as a real failure, not an
+    // expected one.
+    const written = await withTimeout(
+      new Promise<true>((res, rej) =>
+        sp!.write(MSG, err => (err ? rej(err) : res(true))),
+      ),
+      3000,
     );
+    expect(written).toBe(true);
 
     const deadline = Date.now() + 3000;
     while (
@@ -244,8 +260,7 @@ describe("serialport (npm) — Bun regression tracker", () => {
   //    from CreateThread threads.
   // ════════════════════════════════════════════════════════════════════
 
-  it("companion → COM: companion.write() fires a 'data' event on serialport  [expected FAIL in Bun]", async () => {
-    if (SKIP_MSG) { console.log(SKIP_MSG); return; }
+  failingInBun("companion → COM: companion.write() fires a 'data' event on serialport  [expected FAIL in Bun]", async () => {
 
     const MSG = "Ping from companion!\r\n";
 

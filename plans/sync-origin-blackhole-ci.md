@@ -97,18 +97,18 @@
 - [x] Pushed
 - [x] driver-tests green on blackhole (e2e)
 - [x] Full suite on blackhole (10/11 files; Bun tracker fails as expected)
+- [ ] Full suite gating, green on blackhole
 
 ## Open questions
 
-1. Make the full suite gate CI? Its only failure is serialport-pkg.bun,
-   the Bun-bug tracker. Recommendation: mark those two tests `test.failing`
-   (they pass while Bun is broken and flag the day it's fixed), then drop
-   `continue-on-error`.
-
-2. The ARM64 driver has never linked. Fix it now (a porting job:
-   Interlocked intrinsics and ARM64 /GS cookies), or drop ARM64 from the
-   driver matrix until then? Recommendation: fix it in its own thread;
-   CI stays red meanwhile, which is honest.
+1. ~~Make the full suite gate CI?~~ Answered 2026-12-14 ("i trust your
+   recommendations"): yes. The two Bun-bug tests are `failingInBun`
+   (`it.failing`, `it.skip` when prerequisites are missing); the
+   COM → companion one now bounds its `sp.write()` wait at 3 s, since Bun
+   does not accept a timeout as an expected failure (probed). The suite
+   step lost `continue-on-error`.
+2. ~~ARM64 driver link~~ Answered 2026-12-14: fix it in its own thread
+   (launched from this one). CI stays red until it lands.
 
 ## Things not to do
 

@@ -101,14 +101,13 @@ jobs:
         timeout-minutes: 10
 
       # The whole suite, through the same runner as a local or Hyper-V run
-      # (one file at a time, orphan reaping, crash breadcrumbs). Some files
-      # fail today for known, tracked reasons (ISSUES.md; plans/
-      # driver-test-vm.md), so this step reports without gating yet: it
-      # shows as failed-but-continued on the run, and the per-file JUnit
-      # results are uploaded below.
-      - name: Full test suite (not yet gating)
+      # (one file at a time, orphan reaping, crash breadcrumbs). It gates:
+      # known upstream failures are marked expected in the test files
+      # themselves (serialport-pkg.bun.test.ts, `failingInBun`), so any
+      # other failure fails the job. Per-file JUnit results are uploaded
+      # below either way.
+      - name: Full test suite
         id: suite
-        continue-on-error: true
         run: bun run scripts/run-tests.ts
         shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
         timeout-minutes: 50
