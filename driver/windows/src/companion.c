@@ -50,10 +50,27 @@ GcomCompEvtFileCreate(
     /* Take a reference for this file handle. */
     GcomPortPairAddRef(pp);
 
+    /*
+     * Ownership passes from the creating control handle (if any) to
+     * this companion handle, whose close already destroys the pair.
+     * Races the owner's control-handle cleanup; see driver.h.
+     */
+    InterlockedExchangePointer(&pp->OwnerFile, NULL);
+
     /* Set up the file context. */
     PGCOM_FILE_CTX fileCtx = GcomGetFileContext(FileObject);
     fileCtx->FileType = GcomFileTypeCompanion;
     fileCtx->PortPair = pp;
+
+    /*
+     * A new companion starts with an empty signal latch: it reads the
+     * current state with IOCTL_GCOM_GET_SIGNALS, so changes latched
+     * before it opened (or left over from a previous companion) would
+     * only make its first wait complete with stale news.
+     */
+    WdfSpinLockAcquire(pp->SignalLock);
+    pp->SignalState.ChangedMask = 0;
+    WdfSpinLockRelease(pp->SignalLock);
 
     TraceEvents(0, 0, "GCOM%lu opened", pp->CompanionIndex);
 
@@ -457,9 +474,7 @@ GcomCompEvtWrite(
         KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
             "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
             bytesWritten));
-        if (pp->ComReadQueue) {
-            GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
-        }
+        GcomComPumpLocked(pp);
     }
 
     /*
@@ -486,7 +501,8 @@ GcomCompEvtWrite(
              */
             GcomDrainWritesToRing(&pp->CompanionToCom,
                                   pp->CompWriteQueue,
-                                  pp->ComReadQueue);
+                                  NULL);
+            GcomComPumpLocked(pp);
         }
 
         WdfSpinLockRelease(pp->DataLock);
@@ -560,8 +576,34 @@ GcomCompEvtIoctl(
          * its signal-watcher thread on the overlapped event. When
          * the driver completes this request, the thread wakes up,
          * reads the signal state, and re-issues the IOCTL.
+         *
+         * Changes latched while no wait was pending (ChangedMask != 0)
+         * complete this request at once. The check and the pend happen
+         * under SignalLock, the same lock GcomSignalChanged latches and
+         * delivers under, so no change can slip between them.
          */
-        status = WdfRequestForwardToIoQueue(Request, pp->SignalWaitQueue);
+        PGCOM_SIGNAL_STATE output;
+        status = WdfRequestRetrieveOutputBuffer(
+            Request, sizeof(GCOM_SIGNAL_STATE), (PVOID*)&output, NULL);
+        if (!NT_SUCCESS(status)) {
+            WdfRequestComplete(Request, status);
+            return;
+        }
+
+        WdfSpinLockAcquire(pp->SignalLock);
+        if (pp->SignalState.ChangedMask != 0) {
+            *output = pp->SignalState;
+            pp->SignalState.ChangedMask = 0;
+            WdfSpinLockRelease(pp->SignalLock);
+            WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS,
+                                              sizeof(GCOM_SIGNAL_STATE));
+            return;
+        }
+        status = pp->SignalWaitQueue
+                     ? WdfRequestForwardToIoQueue(Request, pp->SignalWaitQueue)
+                     : STATUS_DEVICE_NOT_CONNECTED;
+        WdfSpinLockRelease(pp->SignalLock);
+
         if (!NT_SUCCESS(status)) {
             WdfRequestComplete(Request, status);
         }

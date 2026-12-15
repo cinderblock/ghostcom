@@ -123,6 +123,13 @@ pub trait PortBackend {
     /// Used for `create_port`, `destroy_port`, `list_ports`, `get_version`.
     fn open_control() -> napi::Result<Self::Handle>;
 
+    /// Open the control device for queries only (`list_ports`,
+    /// `get_version`). Where the control device is access-controlled,
+    /// this works for callers that may not create or destroy ports.
+    fn open_control_read() -> napi::Result<Self::Handle> {
+        Self::open_control()
+    }
+
     /// Open a per-port companion device.
     ///
     /// The companion index is the value returned in
@@ -165,12 +172,20 @@ pub trait PortBackend {
 
     // ── Control-device operations (synchronous) ──────────────────
 
-    /// Allocate a new virtual COM port pair in the driver.
-    fn create_port(control: Self::Handle, port_number: u32)
+    /// Allocate a new virtual COM port pair in the driver. `flags` are
+    /// `GCOM_CREATE_FLAG_*` from [`crate::wire`].
+    fn create_port(control: Self::Handle, port_number: u32, flags: u32)
         -> napi::Result<GcomCreatePortResponse>;
 
     /// Tear down an existing port pair.
     fn destroy_port(control: Self::Handle, companion_index: u32) -> napi::Result<()>;
+
+    /// After a port is destroyed, remove whatever OS device record it
+    /// leaves behind (on Windows, the non-present PnP devnode and its COM
+    /// Name Arbiter claim). Default: nothing to remove.
+    fn remove_port_device(_port_number: u32) -> napi::Result<()> {
+        Ok(())
+    }
 
     /// Enumerate all currently-allocated port pairs.
     fn list_ports(control: Self::Handle) -> napi::Result<Vec<GcomPortInfo>>;

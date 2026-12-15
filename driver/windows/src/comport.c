@@ -97,6 +97,54 @@ GcomComEvtFileClose(
     GcomPortPairRelease(pp);
 }
 
+/*
+ * IRP_MJ_CLEANUP: the app closed its handle. WDF flushes this file's
+ * requests out of our queues, but the current read is driver-owned, so
+ * complete it here; otherwise a read with no timeouts would hold the
+ * handle open (and ComSideOpen set) until the companion wrote again.
+ */
+VOID
+GcomComEvtFileCleanup(
+    _In_ WDFFILEOBJECT FileObject
+)
+{
+    PGCOM_FILE_CTX fileCtx = GcomGetFileContext(FileObject);
+    PGCOM_PORT_PAIR pp = fileCtx->PortPair;
+
+    /* Destroy completes the current read itself (GcomComShutdownReads). */
+    if (!pp || !pp->Active) {
+        return;
+    }
+
+    WDFREQUEST done = NULL;
+    ULONG doneBytes = 0;
+
+    WdfSpinLockAcquire(pp->DataLock);
+    WDFREQUEST cur = pp->ComCurrentRead;
+    if (cur && !pp->ComCurrentReadCancelling &&
+        WdfRequestGetFileObject(cur) == FileObject)
+    {
+        if (WdfRequestUnmarkCancelable(cur) == STATUS_CANCELLED) {
+            pp->ComCurrentReadCancelling = TRUE;  /* cancel callback finishes it */
+        } else {
+            done = cur;
+            doneBytes = pp->ComReadDone;
+            pp->ComCurrentRead = NULL;
+            pp->ComCurrentReadCancelable = FALSE;
+        }
+    }
+    WdfSpinLockRelease(pp->DataLock);
+
+    if (done) {
+        WdfRequestCompleteWithInformation(done, STATUS_CANCELLED, doneBytes);
+    }
+}
+
+
+/* ── COM read timer ───────────────────────────────────────────── */
+
+static EVT_WDF_TIMER GcomComReadTimerFunc;
+
 
 /* ── COM port device creation ─────────────────────────────────── */
 
@@ -147,7 +195,7 @@ GcomComPortCreate(
     WDF_FILEOBJECT_CONFIG_INIT(&fileConfig,
                                GcomComEvtFileCreate,
                                GcomComEvtFileClose,
-                               WDF_NO_EVENT_CALLBACK);
+                               GcomComEvtFileCleanup);
 
     WDF_OBJECT_ATTRIBUTES fileAttributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, GCOM_FILE_CTX);
@@ -234,6 +282,29 @@ GcomComPortCreate(
                                &PortPair->WaitMaskQueue);
     if (!NT_SUCCESS(status)) {
         return status;
+    }
+
+    /*
+     * Read timeout timer — enforces COMMTIMEOUTS total and interval
+     * deadlines on the current read. One per port: only the current
+     * read has deadlines running, as in serial.sys. Not serialized with
+     * the device; it takes DataLock itself.
+     */
+    {
+        WDF_TIMER_CONFIG timerConfig;
+        WDF_TIMER_CONFIG_INIT(&timerConfig, GcomComReadTimerFunc);
+        timerConfig.AutomaticSerialization = FALSE;
+
+        WDF_OBJECT_ATTRIBUTES timerAttributes;
+        WDF_OBJECT_ATTRIBUTES_INIT(&timerAttributes);
+        timerAttributes.ParentObject = comDevice;
+
+        status = WdfTimerCreate(&timerConfig, &timerAttributes,
+                                &PortPair->ComReadTimer);
+        if (!NT_SUCCESS(status)) {
+            TraceEvents(0, 0, "COM read timer create failed: 0x%08X", status);
+            return status;
+        }
     }
 
     /* ── Create symbolic link: \DosDevices\COM<N> ───────────── */
@@ -482,6 +553,7 @@ GcomComPortDestroy(
     if (PortPair->ComDevice) {
         WdfObjectDelete(PortPair->ComDevice);
         PortPair->ComDevice = NULL;
+        PortPair->ComReadTimer = NULL;  /* a child of the device */
     }
 
     /* Remove shadow child from the child list (triggers PDO removal). */
@@ -492,6 +564,368 @@ GcomComPortDestroy(
 
 /* ── COM-side Read ────────────────────────────────────────────── */
 
+/*
+ * COM reads follow serial.sys's COMMTIMEOUTS model.
+ *
+ * Every read is queued FIFO on ComReadQueue. GcomComPumpLocked takes
+ * the head as the "current read", decides its mode from the timeouts in
+ * force at that moment, and copies ring data into it until it is done:
+ *
+ *   MAXDWORD / 0 / 0              IMMEDIATE: return what is buffered now,
+ *                                 even nothing.
+ *   MAXDWORD / MAXDWORD / c       FIRST_BYTE with a deadline: return as
+ *     (0 < c < MAXDWORD)          soon as any byte is in, or after c ms
+ *                                 with nothing.
+ *   0 / 0 / 0                     FIRST_BYTE with no deadline: see below.
+ *   anything else                 GENERAL: return when the buffer is
+ *                                 full, when the total deadline
+ *                                 (multiplier * length + constant ms)
+ *                                 passes, or when ReadIntervalTimeout ms
+ *                                 pass between bytes once one has come.
+ *
+ * Deadlines are absolute interrupt times kept on the port pair, and one
+ * timer per port is armed for the nearest. A timer that fires late or
+ * for an earlier read just re-checks the current read's deadlines and
+ * re-arms, so it can never complete the wrong read early.
+ *
+ * A timed-out read completes with STATUS_TIMEOUT and however many bytes
+ * it got, as serial.sys does; STATUS_TIMEOUT is a success status, so
+ * ReadFile reports success with a short count.
+ *
+ * All-zero timeouts deviate from serial.sys on purpose: serial.sys
+ * waits for the whole buffer, we complete on the first data. This
+ * driver has always behaved that way and callers and tests depend on
+ * it (plans/driver-bugs.md, open question 1).
+ *
+ * Before this, only MAXDWORD/0/0 was honoured: every other read pended
+ * until data arrived and then returned whatever was there, so a read
+ * with a timeout and no data (pyserial `timeout=1`, .NET ReadTimeout)
+ * never returned at all.
+ */
+
+#define GCOM_MS_TO_TICKS(ms)  ((ULONGLONG)(ms) * 10000ULL)  /* 100 ns units */
+
+/* Complete the current read. DataLock held. FALSE if a cancel got there
+ * first; the cancel callback then completes it. */
+static BOOLEAN
+GcomComCompleteCurrentLocked(
+    _In_ PGCOM_PORT_PAIR pp,
+    _In_ NTSTATUS Status
+)
+{
+    WDFREQUEST req = pp->ComCurrentRead;
+
+    if (pp->ComCurrentReadCancelable &&
+        WdfRequestUnmarkCancelable(req) == STATUS_CANCELLED)
+    {
+        pp->ComCurrentReadCancelling = TRUE;
+        return FALSE;
+    }
+
+    pp->ComCurrentRead = NULL;
+    pp->ComCurrentReadCancelable = FALSE;
+    WdfRequestCompleteWithInformation(req, Status, pp->ComReadDone);
+    return TRUE;
+}
+
+static EVT_WDF_REQUEST_CANCEL GcomComEvtReadCancel;
+
+static VOID
+GcomComEvtReadCancel(
+    _In_ WDFREQUEST Request
+)
+{
+    PGCOM_FILE_CTX fileCtx = GcomGetFileContext(WdfRequestGetFileObject(Request));
+    PGCOM_PORT_PAIR pp = fileCtx->PortPair;  /* the file's reference keeps it alive */
+    ULONG done = 0;
+
+    WdfSpinLockAcquire(pp->DataLock);
+    if (pp->ComCurrentRead == Request) {
+        done = pp->ComReadDone;
+        pp->ComCurrentRead = NULL;
+        pp->ComCurrentReadCancelable = FALSE;
+        pp->ComCurrentReadCancelling = FALSE;
+        GcomComPumpLocked(pp);  /* start the next read */
+    }
+    WdfSpinLockRelease(pp->DataLock);
+
+    WdfRequestCompleteWithInformation(Request, STATUS_CANCELLED, done);
+}
+
+/* Make Request the current read and work out its mode. DataLock held. */
+static VOID
+GcomComStartReadLocked(
+    _In_ PGCOM_PORT_PAIR pp,
+    _In_ WDFREQUEST Request,
+    _In_ ULONG Length
+)
+{
+    const SERIAL_TIMEOUTS t = pp->Timeouts;
+    const ULONGLONG now = KeQueryInterruptTime();
+
+    pp->ComCurrentRead = Request;
+    pp->ComCurrentReadCancelable = FALSE;
+    pp->ComCurrentReadCancelling = FALSE;
+    pp->ComReadLength = Length;
+    pp->ComReadDone = 0;
+    pp->ComReadTotalDeadline = 0;
+    pp->ComReadIntervalTicks = 0;
+    pp->ComReadLastByteTime = now;
+    pp->ComReadMode = GCOM_READ_MODE_GENERAL;
+
+    if (t.ReadIntervalTimeout == MAXDWORD &&
+        t.ReadTotalTimeoutMultiplier == 0 &&
+        t.ReadTotalTimeoutConstant == 0)
+    {
+        pp->ComReadMode = GCOM_READ_MODE_IMMEDIATE;
+    }
+    else if (t.ReadIntervalTimeout == MAXDWORD &&
+             t.ReadTotalTimeoutMultiplier == MAXDWORD &&
+             t.ReadTotalTimeoutConstant > 0 &&
+             t.ReadTotalTimeoutConstant < MAXDWORD)
+    {
+        pp->ComReadMode = GCOM_READ_MODE_FIRST_BYTE;
+        pp->ComReadTotalDeadline = now + GCOM_MS_TO_TICKS(t.ReadTotalTimeoutConstant);
+    }
+    else if (t.ReadIntervalTimeout == 0 &&
+             t.ReadTotalTimeoutMultiplier == 0 &&
+             t.ReadTotalTimeoutConstant == 0)
+    {
+        pp->ComReadMode = GCOM_READ_MODE_FIRST_BYTE;  /* deliberate; see above */
+    }
+    else {
+        ULONGLONG totalMs = (ULONGLONG)t.ReadTotalTimeoutMultiplier * Length +
+                            t.ReadTotalTimeoutConstant;
+        if (totalMs > MAXDWORD) {
+            totalMs = MAXDWORD;  /* ~49.7 days; keeps the tick math in range */
+        }
+        if (totalMs != 0) {
+            pp->ComReadTotalDeadline = now + GCOM_MS_TO_TICKS(totalMs);
+        }
+        /* MAXDWORD outside the two special cases means "no interval
+         * limit", as it does for serial.sys. */
+        if (t.ReadIntervalTimeout != 0 && t.ReadIntervalTimeout != MAXDWORD) {
+            pp->ComReadIntervalTicks = GCOM_MS_TO_TICKS(t.ReadIntervalTimeout);
+        }
+    }
+}
+
+/* Arm the timer for the current read's nearest deadline. DataLock held. */
+static VOID
+GcomComArmReadTimerLocked(
+    _In_ PGCOM_PORT_PAIR pp
+)
+{
+    ULONGLONG due = pp->ComReadTotalDeadline;
+
+    if (pp->ComReadIntervalTicks != 0 && pp->ComReadDone > 0) {
+        ULONGLONG intervalDue = pp->ComReadLastByteTime + pp->ComReadIntervalTicks;
+        if (due == 0 || intervalDue < due) {
+            due = intervalDue;
+        }
+    }
+
+    if (due == 0 || !pp->ComReadTimer) {
+        return;  /* nothing to time: waits for data indefinitely */
+    }
+
+    ULONGLONG now = KeQueryInterruptTime();
+    LONGLONG relative = (due > now) ? (LONGLONG)(due - now) : 1;
+    WdfTimerStart(pp->ComReadTimer, -relative);
+}
+
+/* Has the current read met its completion condition (other than a
+ * timeout)? DataLock held. */
+static BOOLEAN
+GcomComReadSatisfiedLocked(
+    _In_ PGCOM_PORT_PAIR pp
+)
+{
+    if (pp->ComReadDone >= pp->ComReadLength) {
+        return TRUE;
+    }
+    switch (pp->ComReadMode) {
+    case GCOM_READ_MODE_IMMEDIATE:  return TRUE;
+    case GCOM_READ_MODE_FIRST_BYTE: return pp->ComReadDone > 0;
+    default:                        return FALSE;
+    }
+}
+
+/* Has the current read passed a deadline? DataLock held. */
+static BOOLEAN
+GcomComReadExpiredLocked(
+    _In_ PGCOM_PORT_PAIR pp
+)
+{
+    ULONGLONG now = KeQueryInterruptTime();
+
+    if (pp->ComReadTotalDeadline != 0 && now >= pp->ComReadTotalDeadline) {
+        return TRUE;
+    }
+    if (pp->ComReadIntervalTicks != 0 && pp->ComReadDone > 0 &&
+        now >= pp->ComReadLastByteTime + pp->ComReadIntervalTicks)
+    {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * Serve the current read (and the reads queued behind it) from the
+ * CompanionToCom ring. Returns the number of bytes taken from the ring.
+ * DataLock held.
+ */
+static ULONG
+GcomComServiceReadsLocked(
+    _In_ PGCOM_PORT_PAIR pp
+)
+{
+    ULONG consumed = 0;
+
+    for (;;) {
+        if (!pp->ComReadQueue) {
+            return consumed;  /* destroy in progress */
+        }
+
+        if (!pp->ComCurrentRead) {
+            WDFREQUEST next;
+            if (!NT_SUCCESS(WdfIoQueueRetrieveNextRequest(pp->ComReadQueue, &next))) {
+                return consumed;
+            }
+            PVOID buf;
+            size_t bufLen;
+            NTSTATUS st = WdfRequestRetrieveOutputBuffer(next, 1, &buf, &bufLen);
+            if (!NT_SUCCESS(st)) {
+                WdfRequestComplete(next, st);
+                continue;
+            }
+            GcomComStartReadLocked(pp, next, (ULONG)bufLen);
+        }
+
+        if (pp->ComCurrentReadCancelling) {
+            return consumed;  /* the cancel callback owns it now */
+        }
+
+        WDFREQUEST cur = pp->ComCurrentRead;
+        if (pp->ComReadDone < pp->ComReadLength) {
+            PUCHAR buf;
+            NTSTATUS st = WdfRequestRetrieveOutputBuffer(cur, 1, (PVOID*)&buf, NULL);
+            if (NT_SUCCESS(st)) {
+                ULONG n = GcomRingRead(&pp->CompanionToCom,
+                                       buf + pp->ComReadDone,
+                                       pp->ComReadLength - pp->ComReadDone);
+                if (n > 0) {
+                    pp->ComReadDone += n;
+                    pp->ComReadLastByteTime = KeQueryInterruptTime();
+                    pp->PerfStats.ReceivedCount += n;
+                    consumed += n;
+                }
+            }
+        }
+
+        if (GcomComReadSatisfiedLocked(pp)) {
+            if (!GcomComCompleteCurrentLocked(pp, STATUS_SUCCESS)) {
+                return consumed;
+            }
+            continue;  /* next read in line */
+        }
+
+        if (!pp->ComCurrentReadCancelable) {
+            NTSTATUS st = WdfRequestMarkCancelableEx(cur, GcomComEvtReadCancel);
+            if (!NT_SUCCESS(st)) {
+                /* Already cancelled; our callback will not run for it. */
+                pp->ComCurrentRead = NULL;
+                WdfRequestCompleteWithInformation(cur, st, pp->ComReadDone);
+                continue;
+            }
+            pp->ComCurrentReadCancelable = TRUE;
+        }
+
+        GcomComArmReadTimerLocked(pp);
+        return consumed;
+    }
+}
+
+VOID
+GcomComPumpLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+)
+{
+    /*
+     * Reading frees ring space, which may let a pended companion write
+     * resume, which adds data the current read may still want. Repeat
+     * until neither side moves. Each pass either consumes bytes or
+     * stops, and the ring is finite, so this terminates.
+     */
+    for (;;) {
+        ULONG consumed = GcomComServiceReadsLocked(PortPair);
+        if (consumed == 0 || !PortPair->CompWriteQueue) {
+            return;
+        }
+        if (GcomDrainWritesToRing(&PortPair->CompanionToCom,
+                                  PortPair->CompWriteQueue, NULL) == 0) {
+            return;
+        }
+    }
+}
+
+static VOID
+GcomComReadTimerFunc(
+    _In_ WDFTIMER Timer
+)
+{
+    WDFDEVICE comDevice = (WDFDEVICE)WdfTimerGetParentObject(Timer);
+    PGCOM_PORT_PAIR pp = GcomGetPortDeviceContext(comDevice)->PortPair;
+
+    WdfSpinLockAcquire(pp->DataLock);
+    if (pp->ComCurrentRead && !pp->ComCurrentReadCancelling) {
+        if (GcomComReadExpiredLocked(pp)) {
+            if (GcomComCompleteCurrentLocked(pp, STATUS_TIMEOUT)) {
+                GcomComPumpLocked(pp);  /* start the next read */
+            }
+        } else {
+            GcomComArmReadTimerLocked(pp);  /* early or stale fire */
+        }
+    }
+    WdfSpinLockRelease(pp->DataLock);
+}
+
+VOID
+GcomComShutdownReads(
+    _In_ PGCOM_PORT_PAIR PortPair
+)
+{
+    /* Complete it now, unless a cancel already owns it. */
+    WdfSpinLockAcquire(PortPair->DataLock);
+    if (PortPair->ComCurrentRead && !PortPair->ComCurrentReadCancelling) {
+        (VOID)GcomComCompleteCurrentLocked(PortPair, STATUS_CANCELLED);
+    }
+    WdfSpinLockRelease(PortPair->DataLock);
+
+    /*
+     * A cancel callback that already owns the current read still needs
+     * DataLock. Wait until it has cleared ComCurrentRead (it does so
+     * under the lock) so DataLock is not deleted under it.
+     */
+    for (;;) {
+        WdfSpinLockAcquire(PortPair->DataLock);
+        BOOLEAN busy = PortPair->ComCurrentRead != NULL;
+        WdfSpinLockRelease(PortPair->DataLock);
+        if (!busy) {
+            break;
+        }
+        LARGE_INTEGER delay;
+        delay.QuadPart = -10 * 1000;  /* 1 ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+
+    /* Wait out a timer callback in flight; none can re-arm, as there is
+     * no current read and ComReadQueue is NULL. */
+    if (PortPair->ComReadTimer) {
+        WdfTimerStop(PortPair->ComReadTimer, TRUE);
+    }
+}
+
 VOID
 GcomComEvtRead(
     _In_ WDFQUEUE   Queue,
@@ -500,6 +934,7 @@ GcomComEvtRead(
 )
 {
     UNREFERENCED_PARAMETER(Queue);
+    UNREFERENCED_PARAMETER(Length);
 
     WDFFILEOBJECT fileObj = WdfRequestGetFileObject(Request);
     PGCOM_FILE_CTX fileCtx = GcomGetFileContext(fileObj);
@@ -510,75 +945,19 @@ GcomComEvtRead(
         return;
     }
 
-    /* Try to read from CompanionToCom ring buffer. */
-    PVOID outputBuf;
-    size_t outputLen;
-    NTSTATUS st = WdfRequestRetrieveOutputBuffer(Request, 1, &outputBuf, &outputLen);
+    /* Queue behind any read already in progress, then let the pump
+     * start it if it is first in line. */
+    WdfSpinLockAcquire(pp->DataLock);
+    NTSTATUS st = pp->ComReadQueue
+                      ? WdfRequestForwardToIoQueue(Request, pp->ComReadQueue)
+                      : STATUS_DEVICE_NOT_CONNECTED;
+    if (NT_SUCCESS(st)) {
+        GcomComPumpLocked(pp);
+    }
+    WdfSpinLockRelease(pp->DataLock);
+
     if (!NT_SUCCESS(st)) {
         WdfRequestComplete(Request, st);
-        return;
-    }
-
-    WdfSpinLockAcquire(pp->DataLock);
-
-    ULONG bytesRead = GcomRingRead(&pp->CompanionToCom,
-                                    (PUCHAR)outputBuf,
-                                    (ULONG)min(outputLen, Length));
-
-    if (bytesRead > 0) {
-        /* Unblock any pending companion writes. */
-        if (pp->CompWriteQueue) {
-            GcomDrainWritesToRing(&pp->CompanionToCom,
-                                  pp->CompWriteQueue,
-                                  pp->ComReadQueue);
-        }
-        pp->PerfStats.ReceivedCount += bytesRead;
-        WdfSpinLockRelease(pp->DataLock);
-
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, bytesRead);
-    } else {
-        /*
-         * Ring is empty. Check the ReadIntervalTimeout setting.
-         *
-         * SERIAL convention (MSDN): when ReadIntervalTimeout == MAXDWORD and
-         * both total-timeout values are 0, the read must return IMMEDIATELY
-         * with however many bytes are available (zero if none).
-         *
-         * Serialport libraries (e.g. node-serialport) use this "non-blocking
-         * drain" pattern after receiving the first byte via ReadFileEx:
-         *   1. ReadFileEx(1 byte) — wait for first byte via APC
-         *   2. SetCommTimeouts(MAXDWORD, 0, 0) then ReadFile — return
-         *      immediately with any additional bytes buffered
-         *
-         * If we were to pend the MAXDWORD read, the caller's thread blocks in
-         * WaitForSingleObject forever, preventing it from issuing another
-         * ReadFileEx for the next message.
-         */
-        if (pp->Timeouts.ReadIntervalTimeout == MAXDWORD &&
-            pp->Timeouts.ReadTotalTimeoutMultiplier == 0 &&
-            pp->Timeouts.ReadTotalTimeoutConstant == 0)
-        {
-            /* "Non-blocking" read: complete immediately with 0 bytes. */
-            KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-                "ghostcom [COM%lu READ]: MAXDWORD timeout, completing with 0\n",
-                pp->PortNumber));
-            WdfSpinLockRelease(pp->DataLock);
-            WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, 0);
-        } else {
-            /* Blocking read — pend until companion writes data. */
-            st = WdfRequestForwardToIoQueue(Request, pp->ComReadQueue);
-            KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-                "ghostcom [COM%lu READ]: ring empty, forwarded to ComReadQueue: 0x%08X\n",
-                pp->PortNumber, st));
-            WdfSpinLockRelease(pp->DataLock);
-
-            if (!NT_SUCCESS(st)) {
-                KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-                    "ghostcom [COM%lu READ]: ForwardToIoQueue FAILED: 0x%08X\n",
-                    pp->PortNumber, st));
-                WdfRequestComplete(Request, st);
-            }
-        }
     }
 }
 
@@ -887,10 +1266,20 @@ GcomComEvtIoctl(
         PSERIAL_TIMEOUTS to;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(SERIAL_TIMEOUTS),
                                                 (PVOID*)&to, NULL);
+        if (NT_SUCCESS(status) &&
+            to->ReadIntervalTimeout == MAXDWORD &&
+            to->ReadTotalTimeoutMultiplier == MAXDWORD &&
+            to->ReadTotalTimeoutConstant == MAXDWORD)
+        {
+            /* Ambiguous; serial.sys rejects it the same way. */
+            status = STATUS_INVALID_PARAMETER;
+        }
         if (NT_SUCCESS(status)) {
-            WdfSpinLockAcquire(pp->SignalLock);
+            /* DataLock, not SignalLock: the read path reads these. A
+             * change applies from the next read that starts. */
+            WdfSpinLockAcquire(pp->DataLock);
             pp->Timeouts = *to;
-            WdfSpinLockRelease(pp->SignalLock);
+            WdfSpinLockRelease(pp->DataLock);
             WdfRequestComplete(Request, STATUS_SUCCESS);
         } else {
             WdfRequestComplete(Request, status);
@@ -904,9 +1293,9 @@ GcomComEvtIoctl(
         status = WdfRequestRetrieveOutputBuffer(Request, sizeof(SERIAL_TIMEOUTS),
                                                  (PVOID*)&to, NULL);
         if (NT_SUCCESS(status)) {
-            WdfSpinLockAcquire(pp->SignalLock);
+            WdfSpinLockAcquire(pp->DataLock);
             *to = pp->Timeouts;
-            WdfSpinLockRelease(pp->SignalLock);
+            WdfSpinLockRelease(pp->DataLock);
             WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS,
                                               sizeof(SERIAL_TIMEOUTS));
         } else {
@@ -1181,6 +1570,13 @@ GcomComEvtIoctl(
             if (*flags & SERIAL_PURGE_RXABORT && pp->ComReadQueue) {
                 WdfIoQueuePurge(pp->ComReadQueue,
                                 GcomQueuePurgeComplete, NULL);
+
+                /* The read in progress is not in the queue: abort it too. */
+                WdfSpinLockAcquire(pp->DataLock);
+                if (pp->ComCurrentRead && !pp->ComCurrentReadCancelling) {
+                    (VOID)GcomComCompleteCurrentLocked(pp, STATUS_CANCELLED);
+                }
+                WdfSpinLockRelease(pp->DataLock);
             }
             if (*flags & (SERIAL_PURGE_TXCLEAR | SERIAL_PURGE_RXCLEAR)) {
                 WdfSpinLockAcquire(pp->DataLock);

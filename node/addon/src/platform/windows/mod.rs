@@ -5,6 +5,7 @@
 //! wait on the operation's event and a [`StopEvent`] together, so a stop
 //! request can't be missed.
 
+pub mod devnode;
 pub mod error;
 pub mod handle;
 pub mod ioctls;
@@ -96,6 +97,12 @@ impl PortBackend for WindowsBackend {
         open_device_sync(CONTROL_DEVICE_PATH).map(SendHandle)
     }
 
+    fn open_control_read() -> napi::Result<Self::Handle> {
+        // The control device grants everyone read; write (create/destroy)
+        // needs Administrators or SYSTEM.
+        open_device_sync_read(CONTROL_DEVICE_PATH).map(SendHandle)
+    }
+
     fn open_companion(companion_index: u32) -> napi::Result<Self::Handle> {
         let path = format!("\\\\.\\GCOM{}", companion_index);
         open_device_overlapped(&path).map(SendHandle)
@@ -143,8 +150,9 @@ impl PortBackend for WindowsBackend {
     fn create_port(
         control: Self::Handle,
         port_number: u32,
+        flags: u32,
     ) -> napi::Result<GcomCreatePortResponse> {
-        let request = GcomCreatePortRequest { port_number };
+        let request = GcomCreatePortRequest { port_number, flags };
         let mut response = GcomCreatePortResponse::default();
 
         unsafe {
@@ -176,6 +184,10 @@ impl PortBackend for WindowsBackend {
         }
 
         Ok(())
+    }
+
+    fn remove_port_device(port_number: u32) -> napi::Result<()> {
+        devnode::remove_port_devnode(port_number)
     }
 
     fn list_ports(control: Self::Handle) -> napi::Result<Vec<GcomPortInfo>> {

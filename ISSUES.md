@@ -18,7 +18,7 @@
   Secondary fix: read errors were only printed to stderr; now delivered to the
   registered JS error callback. Fixed.
 
-- [ ] **`companion → COM` data path requires driver rebuild (ReadIntervalTimeout
+- [x] **`companion → COM` data path requires driver rebuild (ReadIntervalTimeout
   fix)**: `serialport` (and .NET `SerialPort`) use a two-phase read strategy:
   first a 1-byte `ReadFileEx` (APC-based), then a `ReadFile` with
   `ReadIntervalTimeout = MAXDWORD` to drain any remaining bytes. Our driver pends
@@ -30,7 +30,11 @@
   `ReadIntervalTimeout == MAXDWORD` and both total-timeout fields are 0, complete
   the request immediately with 0 bytes.
   
-  **Status**: fix is in source; requires driver rebuild + reinstall.
+  **Fixed** for every COMMTIMEOUTS combination, not just this one: COM-side
+  reads now follow serial.sys (interval, total multiplier and constant,
+  MAXDWORD/MAXDWORD/constant, MAXDWORD/0/0; a timeout completes with
+  `STATUS_TIMEOUT` and the bytes so far). Covered by
+  `node/tests/read-timeouts.test.ts`.
 
 - [ ] **`serialport` + Bun: `uv_async_send` from native threads doesn't wake Bun's
   event loop**: The driver itself is correct (verified by testing with Python,
@@ -78,7 +82,7 @@
 
   **Note**: fix is in source; requires driver rebuild to take effect.
 
-- [ ] **Port pair leaks on abnormal process exit (driver lifecycle is IOCTL-driven,
+- [x] **Port pair leaks on abnormal process exit (driver lifecycle is IOCTL-driven,
   not handle-close-driven)**: If the process that created a port dies without calling
   `VirtualPort.destroy()` — SIGKILL, `TaskManager → End task`, Claude Code's
   `TaskStop`, or a crash before the shutdown handlers run — the kernel driver keeps
@@ -109,7 +113,15 @@
   `driver/windows/src/portpair.c:338-445` (existing `GcomPortPairDestroy`), and
   `driver/windows/src/portpair.c:652-673` (refcount).
 
-- [ ] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
+  **Fixed.** Closing the companion handle already destroyed the pair; the
+  remaining hole was a port created but never attached. Protocol 1.1 adds
+  `GCOM_CREATE_FLAG_OWNED_BY_HANDLE`: the creating control handle owns the
+  port until a companion opens it, and its `EvtFileCleanup` destroys ports it
+  still owns. The Node binding creates on one process-lifetime control handle
+  with the flag. The Rust, Python and Go bindings don't use it yet (entry
+  below). Covered by `node/tests/process-exit.test.ts`.
+
+- [x] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
   create/destroy round-trip — no crash, no kill, explicit `IOCTL_GCOM_DESTROY_PORT` —
   leaves the child devnode behind as a non-present device, and that devnode keeps the
   port's COM-number reservation in the COM Name Arbiter (`ComDB`). Measured
@@ -145,6 +157,23 @@
   `CM_Uninstall_DevNode`. Kernel-side is preferable: it keeps all four bindings honest
   without each reimplementing it.
 
+  **Fixed** in user mode, because kernel-side isn't possible: no supported
+  kernel API uninstalls a devnode, and the ComDB claim is released by the
+  Ports class installer's `DIF_REMOVE`, which only runs from user mode.
+  `destroyPort` now waits for the child to go non-present, then calls
+  `DiUninstallDevice` (not `CM_Uninstall_DevNode`, which skips the class
+  installer and leaves the claim). Node binding only so far (entry below).
+  Covered by `node/tests/devnode-cleanup.test.ts`.
+
+- [ ] **Rust, Python and Go bindings don't remove devnodes or use owned
+  creates**: the fixes for the two entries above are in the Node binding
+  only. `destroy` in the other three still leaves the devnode and its ComDB
+  claim, and a port they create is not reaped if the process dies before the
+  companion opens. To reproduce: create and destroy a port with the `ghostcom`
+  CLI, then `pnputil /enum-devices /class Ports /disconnected`. Why it
+  matters: the same phantom-devnode and ComDB exhaustion as above, from any
+  binding but Node.
+
 - [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
   doesn't work. Must use `devcon remove` instead. Should document this clearly and
   provide a helper command/script.
@@ -178,6 +207,12 @@
   registry edit) *will* silently desync our symlink and SERIALCOMM entry
   from what Windows reports. Unreachable through normal use, accepted, not
   defended against.
+
+- **All-zero COMMTIMEOUTS complete a COM read on the first data.** serial.sys
+  treats 0/0/0 as "no timeout" and waits until the whole buffer is filled;
+  GhostCOM completes with whatever has arrived once anything has. Every other
+  combination follows serial.sys. Kept because existing callers, and the test
+  suite, read with all-zero timeouts and a buffer larger than the message.
 
 - [ ] **Duplicate PnP device nodes**: `devcon install` sometimes creates a second
   device node (e.g., `ROOT\SYSTEM\0001` and `ROOT\SYSTEM\0002`) when one already
@@ -294,13 +329,17 @@
   waits on its overlapped event and a manual-reset stop event together, and
   cancels its own operation on stop (`PortBackend::StopSignal`).
 
-- [ ] **Signal changes with no pending waiter are lost**: `GcomSignalChanged`
+- [x] **Signal changes with no pending waiter are lost**: `GcomSignalChanged`
   (`driver/windows/src/portpair.c`) clears the delivered `ChangedMask` bits even when
   `SignalWaitQueue` had no request to complete. A change that lands between two
   `IOCTL_GCOM_WAIT_SIGNAL_CHANGE` requests (for example while the watcher thread
   is calling back into JS) is never reported. To reproduce: change DTR twice
   quickly from the COM side; the companion can see only one event. Why it
   matters: a missed COM_CLOSE or baud change leaves the companion's view wrong.
+
+  **Fixed**: the changed mask stays latched until a wait delivers it, and a
+  wait that finds it nonzero completes at once. Covered by
+  `node/tests/signal-latch.test.ts`.
 
 ## Write Path
 
@@ -319,7 +358,17 @@
 
 ## Security
 
-- [ ] **Control device allows all users to create/destroy ports**: The SDDL
+- [x] **Control device allows all users to create/destroy ports**: The SDDL
   `WORLD_RW` on the control device lets any non-admin user create and destroy
   virtual COM ports. Consider whether create/destroy should require elevation while
   read-only queries (list, version) remain open to all users.
+
+  **Fixed**: the control device is now `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)`.
+  Create and destroy need Administrators or SYSTEM; list and version stay
+  open to everyone. Covered by `node/tests/control-acl.test.ts`.
+
+- [ ] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
+  `SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`, so any user can open a free
+  companion and attach to a port an administrator created. To reproduce:
+  create a port elevated, then open `\\.\GCOM<N>` from a non-admin shell.
+  Why it matters: a non-admin can take over the device side of a port.

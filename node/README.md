@@ -96,7 +96,11 @@ bun run build             # equivalent to build:addon && build:ts
 
 ### `createPort(options?): Promise<VirtualPort>`
 
-Create a new virtual COM port.
+Create a new virtual COM port. Creating and destroying ports needs
+Administrator rights; listing ports and reading the driver version don't.
+
+If the process exits without destroying the port (killed, crashed), the
+driver destroys it.
 
 | Option | Type | Description |
 |--------|------|-------------|
@@ -116,7 +120,7 @@ Create a new virtual COM port.
 | Method | Description |
 |--------|-------------|
 | `setSignals({ dtr?, rts? })` | Set companion output signals (DTR→DSR+DCD, RTS→CTS) |
-| `destroy(): Promise<void>` | Tear down the port and remove it from the system |
+| `destroy(): Promise<void>` | Tear down the port and remove it from the system, including its Device Manager entry and COM-number reservation |
 
 | Event | Payload | Description |
 |-------|---------|-------------|

@@ -21,7 +21,7 @@ import ctypes
 # Protocol version this binding is written against. The driver reports
 # its own; a major mismatch is refused rather than guessed at.
 GCOM_PROTOCOL_VERSION_MAJOR = 1
-GCOM_PROTOCOL_VERSION_MINOR = 0
+GCOM_PROTOCOL_VERSION_MINOR = 1
 
 # The driver's hard cap on simultaneous ports (GCOM_MAX_PORTS).
 MAX_PORTS = 64
@@ -35,7 +35,13 @@ u16 = ctypes.c_uint16
 class GcomCreatePortRequest(ctypes.Structure):
     """Request payload for "create port"."""
 
-    _fields_ = [("port_number", u32)]
+    # flags: GCOM_CREATE_FLAG_* (protocol 1.1); a 1.0 driver ignores it.
+    _fields_ = [("port_number", u32), ("flags", u32)]
+
+
+# The creating control handle owns the port until a companion handle opens
+# it; if that control handle closes first, the driver destroys the port.
+GCOM_CREATE_FLAG_OWNED_BY_HANDLE = 0x00000001
 
 
 class GcomCreatePortResponse(ctypes.Structure):
@@ -215,7 +221,7 @@ SERIAL_EV_RING = 0x0100
 # every field silently reading garbage.
 
 _EXPECTED_SIZES = {
-    GcomCreatePortRequest: 4,
+    GcomCreatePortRequest: 8,
     GcomCreatePortResponse: 8,
     GcomDestroyPortRequest: 4,
     GcomPortInfo: 16,

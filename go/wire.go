@@ -20,7 +20,7 @@ import (
 // Protocol version this binding is written against.
 const (
 	ProtocolVersionMajor uint16 = 1
-	ProtocolVersionMinor uint16 = 0
+	ProtocolVersionMinor uint16 = 1
 )
 
 // MaxPorts is the driver's hard cap on simultaneous ports
@@ -32,7 +32,14 @@ const MaxPorts = 64
 // CreatePortRequest is the payload for "create port".
 type CreatePortRequest struct {
 	PortNumber uint32
+	// Flags holds CreateFlag* bits (protocol 1.1); a 1.0 driver ignores it.
+	Flags uint32
 }
+
+// CreateFlagOwnedByHandle makes the creating control handle own the port
+// until a companion handle opens it; if that control handle closes first,
+// the driver destroys the port.
+const CreateFlagOwnedByHandle uint32 = 0x00000001
 
 // CreatePortResponse is the payload returned by "create port".
 type CreatePortResponse struct {
@@ -198,7 +205,7 @@ func init() {
 		got  uintptr
 		want uintptr
 	}{
-		{"CreatePortRequest", unsafe.Sizeof(CreatePortRequest{}), 4},
+		{"CreatePortRequest", unsafe.Sizeof(CreatePortRequest{}), 8},
 		{"CreatePortResponse", unsafe.Sizeof(CreatePortResponse{}), 8},
 		{"DestroyPortRequest", unsafe.Sizeof(DestroyPortRequest{}), 4},
 		{"PortInfo", unsafe.Sizeof(PortInfo{}), 16},

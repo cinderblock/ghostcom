@@ -119,10 +119,11 @@ GcomFindFreePortNumber(
 
 NTSTATUS
 GcomPortPairCreate(
-    _In_  WDFDRIVER Driver,
-    _In_  PGCOM_DEVICE_CTX DevCtx,
-    _In_  ULONG RequestedPortNumber,
-    _Out_ PGCOM_PORT_PAIR* OutPortPair
+    _In_     WDFDRIVER Driver,
+    _In_     PGCOM_DEVICE_CTX DevCtx,
+    _In_     ULONG RequestedPortNumber,
+    _In_opt_ WDFFILEOBJECT OwnerFile,
+    _Out_    PGCOM_PORT_PAIR* OutPortPair
 )
 {
     NTSTATUS status;
@@ -236,6 +237,9 @@ GcomPortPairCreate(
     InterlockedExchange(&pp->Active, TRUE);
     pp->RefCount = 1;
     pp->Destroying = 0;    /* Single-shot teardown latch; see driver.h. */
+    /* Set before the companion device exists, so its first open is
+     * guaranteed to see (and clear) it. */
+    pp->OwnerFile = OwnerFile;
 
     /* Initialize ring buffers. */
     status = GcomRingInit(&pp->ComToCompanion, GCOM_RING_BUFFER_SIZE);
@@ -449,6 +453,14 @@ GcomPortPairDestroy(
     WdfSpinLockRelease(PortPair->DataLock);
 
     /*
+     * The current COM read is driver-owned, not in a queue, so deleting
+     * the device would not complete it. Complete it, wait out any cancel
+     * callback that already holds it, and stop its timer, all before the
+     * device (and the timer with it) and DataLock go away.
+     */
+    GcomComShutdownReads(PortPair);
+
+    /*
      * Delete the COM port and companion WDFDEVICE objects.
      *
      * WdfObjectDelete on a device automatically:
@@ -504,51 +516,73 @@ GcomSignalChanged(
     }
 
     /*
-     * Increment the sequence number and set the changed bits.
-     * Snapshot the queue handle under lock so the destroy path
-     * can safely NULL it before deleting the device.
+     * Latch the change, then deliver it to whoever is waiting.
+     *
+     * Everything happens under SignalLock, and so does the WAIT IOCTL's
+     * "anything latched? else pend" decision (GcomCompEvtIoctl). That
+     * pairing is what makes the latch lossless: a change either finds
+     * the waiter already queued, or the waiter arrives later and finds
+     * the bits still set. ChangedMask is cleared only when at least one
+     * waiter actually received it.
+     *
+     * It used to be cleared unconditionally after the delivery attempt,
+     * so a change that landed while no wait was pending (the watcher
+     * thread between two IOCTLs, calling back into JS) was never
+     * reported. See ISSUES.md "Signal changes with no pending waiter
+     * are lost".
+     *
+     * Completing requests under a spinlock is fine: WDF completes at
+     * DISPATCH_LEVEL, and nothing completion triggers re-enters us.
      */
     WdfSpinLockAcquire(PortPair->SignalLock);
 
     PortPair->SignalState.SequenceNumber++;
     PortPair->SignalState.ChangedMask |= ChangedBits;
 
-    GCOM_SIGNAL_STATE snapshot = PortPair->SignalState;
-    WDFQUEUE signalQueue = PortPair->SignalWaitQueue;
+    if (GcomSignalDeliverLocked(PortPair)) {
+        PortPair->SignalState.ChangedMask = 0;
+    }
 
     WdfSpinLockRelease(PortPair->SignalLock);
+}
 
-    /* Complete all pending signal wait IRPs. */
-    if (signalQueue) {
-        WDFREQUEST waitReq;
-        while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(
-                signalQueue, &waitReq)))
-        {
-            PGCOM_SIGNAL_STATE output;
-            size_t outputLen;
-            NTSTATUS st = WdfRequestRetrieveOutputBuffer(
-                waitReq,
-                sizeof(GCOM_SIGNAL_STATE),
-                (PVOID*)&output,
-                &outputLen
-            );
-            if (NT_SUCCESS(st)) {
-                *output = snapshot;
-                WdfRequestCompleteWithInformation(
-                    waitReq, STATUS_SUCCESS,
-                    sizeof(GCOM_SIGNAL_STATE)
-                );
-            } else {
-                WdfRequestComplete(waitReq, st);
-            }
+
+/*
+ * Complete every pending IOCTL_GCOM_WAIT_SIGNAL_CHANGE with the current
+ * signal state. Caller holds SignalLock. Returns TRUE if at least one
+ * waiter received the state (so the caller may clear the latch).
+ *
+ * The queue handle is read under SignalLock, which is also where the
+ * destroy path NULLs it before deleting the device.
+ */
+BOOLEAN
+GcomSignalDeliverLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+)
+{
+    WDFQUEUE signalQueue = PortPair->SignalWaitQueue;
+    BOOLEAN delivered = FALSE;
+
+    if (!signalQueue) {
+        return FALSE;
+    }
+
+    WDFREQUEST waitReq;
+    while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(signalQueue, &waitReq))) {
+        PGCOM_SIGNAL_STATE output;
+        NTSTATUS st = WdfRequestRetrieveOutputBuffer(
+            waitReq, sizeof(GCOM_SIGNAL_STATE), (PVOID*)&output, NULL);
+        if (NT_SUCCESS(st)) {
+            *output = PortPair->SignalState;
+            WdfRequestCompleteWithInformation(
+                waitReq, STATUS_SUCCESS, sizeof(GCOM_SIGNAL_STATE));
+            delivered = TRUE;
+        } else {
+            WdfRequestComplete(waitReq, st);
         }
     }
 
-    /* Clear only the bits that were actually delivered to waiters.
-     * Any new bits set between the snapshot and now are preserved. */
-    WdfSpinLockAcquire(PortPair->SignalLock);
-    PortPair->SignalState.ChangedMask &= ~snapshot.ChangedMask;
-    WdfSpinLockRelease(PortPair->SignalLock);
+    return delivered;
 }
 
 
@@ -597,14 +631,15 @@ GcomDrainRingToReads(
 
 /* ── Drain pending write IRPs into ring buffer ────────────────── */
 
-VOID
+ULONG
 GcomDrainWritesToRing(
     _In_ PGCOM_RING_BUFFER Ring,
     _In_ WDFQUEUE WriteQueue,
-    _In_ WDFQUEUE PeerReadQueue
+    _In_opt_ WDFQUEUE PeerReadQueue
 )
 {
     WDFREQUEST writeReq;
+    ULONG totalAdded = 0;
 
     while (GcomRingWriteAvailable(Ring) > 0 &&
            NT_SUCCESS(WdfIoQueueRetrieveNextRequest(WriteQueue, &writeReq)))
@@ -637,6 +672,7 @@ GcomDrainWritesToRing(
                                          total - already);
             already += bytesWritten;
             wctx->BytesWritten = already;
+            totalAdded += bytesWritten;
         }
 
         /* Try to satisfy pending reads on the peer side. */
@@ -656,6 +692,8 @@ GcomDrainWritesToRing(
             break;
         }
     }
+
+    return totalAdded;
 }
 
 

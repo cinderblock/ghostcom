@@ -26,7 +26,16 @@ use std::mem;
 pub struct GcomCreatePortRequest {
     /// Desired COM port number, or 0 for auto-assignment.
     pub port_number: u32,
+    /// `GCOM_CREATE_FLAG_*` (protocol 1.1). A 1.0 driver reads only
+    /// `port_number` and ignores this.
+    pub flags: u32,
 }
+
+/// The creating control handle owns the port until a companion handle
+/// opens it; if that control handle closes first (its process exited or
+/// was killed), the driver destroys the port. Without it a port persists
+/// until destroyed explicitly or its companion closes.
+pub const GCOM_CREATE_FLAG_OWNED_BY_HANDLE: u32 = 0x0000_0001;
 
 /// Response payload for "create port".
 #[repr(C)]
@@ -65,7 +74,7 @@ pub struct GcomDestroyPortRequest {
 /// Expected protocol version. If the driver's protocol major version
 /// differs from this, the addon must refuse to operate.
 pub const GCOM_PROTOCOL_VERSION_MAJOR: u16 = 1;
-pub const GCOM_PROTOCOL_VERSION_MINOR: u16 = 0;
+pub const GCOM_PROTOCOL_VERSION_MINOR: u16 = 1;
 
 /// Driver version response.
 #[repr(C)]
@@ -231,7 +240,7 @@ pub const GCOM_CHANGED_COM_CLOSE: u32 = 0x0200;
 // invariant, but can only do it when the module is first imported.
 // Here it costs nothing and cannot be skipped.
 
-const _: () = assert!(core::mem::size_of::<GcomCreatePortRequest>() == 4);
+const _: () = assert!(core::mem::size_of::<GcomCreatePortRequest>() == 8);
 const _: () = assert!(core::mem::size_of::<GcomCreatePortResponse>() == 8);
 const _: () = assert!(core::mem::size_of::<GcomDestroyPortRequest>() == 4);
 const _: () = assert!(core::mem::size_of::<GcomPortInfo>() == 16);
