@@ -47,6 +47,8 @@ const TESTS = [
   "node/tests/signal-latch.test.ts",
   // Control device: admin-only create/destroy, list open to everyone.
   "node/tests/control-acl.test.ts",
+  // A killed process's unattached ports are reaped.
+  "node/tests/process-exit.test.ts",
   // Writes larger than the 64 KB ring — the only coverage of the
   // driver's pend/resume path. Every other file writes <=32 KB, which
   // always fits and never pends, which is how a deadlock there went

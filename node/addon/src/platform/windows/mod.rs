@@ -149,8 +149,9 @@ impl PortBackend for WindowsBackend {
     fn create_port(
         control: Self::Handle,
         port_number: u32,
+        flags: u32,
     ) -> napi::Result<GcomCreatePortResponse> {
-        let request = GcomCreatePortRequest { port_number };
+        let request = GcomCreatePortRequest { port_number, flags };
         let mut response = GcomCreatePortResponse::default();
 
         unsafe {

@@ -98,6 +98,15 @@ typedef struct _GCOM_PORT_PAIR {
     volatile LONG        ComSideOpen;
     volatile LONG        CompanionSideOpen;
 
+    /*
+     * Control-device file object that owns this pair until a companion
+     * opens it (GCOM_CREATE_FLAG_OWNED_BY_HANDLE), else NULL. Cleared
+     * atomically by the first companion open; claimed atomically by the
+     * owner's EvtFileCleanup, which then destroys the pair. Whichever
+     * exchange wins decides. Only ever compared, never dereferenced.
+     */
+    PVOID volatile       OwnerFile;
+
     /* Ring buffers */
     GCOM_RING_BUFFER     ComToCompanion;   /* COM writes → companion reads */
     GCOM_RING_BUFFER     CompanionToCom;   /* Companion writes → COM reads */
@@ -369,10 +378,11 @@ EVT_WDF_FILE_CLOSE                  GcomCompEvtFileClose;
 /* ── Function prototypes: portpair.c ──────────────────────────── */
 
 NTSTATUS GcomPortPairCreate(
-    _In_  WDFDRIVER Driver,
-    _In_  PGCOM_DEVICE_CTX DevCtx,
-    _In_  ULONG RequestedPortNumber,
-    _Out_ PGCOM_PORT_PAIR* OutPortPair
+    _In_     WDFDRIVER Driver,
+    _In_     PGCOM_DEVICE_CTX DevCtx,
+    _In_     ULONG RequestedPortNumber,
+    _In_opt_ WDFFILEOBJECT OwnerFile,    /* see GCOM_PORT_PAIR.OwnerFile */
+    _Out_    PGCOM_PORT_PAIR* OutPortPair
 );
 
 VOID GcomPortPairDestroy(

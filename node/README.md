@@ -99,6 +99,9 @@ bun run build             # equivalent to build:addon && build:ts
 Create a new virtual COM port. Creating and destroying ports needs
 Administrator rights; listing ports and reading the driver version don't.
 
+If the process exits without destroying the port (killed, crashed), the
+driver destroys it.
+
 | Option | Type | Description |
 |--------|------|-------------|
 | `portNumber` | `number` | COM port number (e.g., 10 for COM10). Auto-assigned if omitted. |

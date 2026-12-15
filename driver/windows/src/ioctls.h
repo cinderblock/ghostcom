@@ -5,7 +5,8 @@
  * user-mode code. Both the driver and the Rust addon must agree on
  * these definitions exactly.
  *
- * IMPORTANT: Any change here must be mirrored in addon/src/ioctl.rs.
+ * IMPORTANT: Any change here must be mirrored in node/addon/src/wire.rs,
+ * rust/src/wire.rs, python/ghostcom/_wire.py and go/wire.go.
  */
 
 #pragma once
@@ -84,10 +85,32 @@
 
 #pragma pack(push, 1)
 
-/* Request for IOCTL_GCOM_CREATE_PORT. */
+/*
+ * Request for IOCTL_GCOM_CREATE_PORT.
+ *
+ * Flags arrived in protocol 1.1. The driver still accepts the 1.0
+ * request (PortNumber alone, 4 bytes) and treats it as Flags = 0, and a
+ * 1.0 driver reads only PortNumber, so either side may be older.
+ */
 typedef struct _GCOM_CREATE_PORT_REQUEST {
     ULONG PortNumber;         /* 0 = auto-assign */
+    ULONG Flags;              /* GCOM_CREATE_FLAG_* */
 } GCOM_CREATE_PORT_REQUEST, *PGCOM_CREATE_PORT_REQUEST;
+
+#define GCOM_CREATE_PORT_REQUEST_V1_0_SIZE  sizeof(ULONG)
+
+/*
+ * The control handle that sent the create owns the port until a
+ * companion handle opens it; from then on the companion handle does
+ * (closing it destroys the port, as before). If the owning control
+ * handle closes first (the creating process exited or was killed
+ * between create and open), the driver destroys the port.
+ *
+ * Without the flag a port persists until IOCTL_GCOM_DESTROY_PORT or a
+ * companion close, which is what `ghostcom create` relies on.
+ */
+#define GCOM_CREATE_FLAG_OWNED_BY_HANDLE  0x00000001
+#define GCOM_CREATE_FLAGS_VALID           GCOM_CREATE_FLAG_OWNED_BY_HANDLE
 
 /* Response for IOCTL_GCOM_CREATE_PORT. */
 typedef struct _GCOM_CREATE_PORT_RESPONSE {
@@ -121,7 +144,7 @@ typedef struct _GCOM_LIST_PORTS_HEADER {
  * differs, the addon should refuse to operate.
  */
 #define GCOM_PROTOCOL_VERSION_MAJOR 1
-#define GCOM_PROTOCOL_VERSION_MINOR 0
+#define GCOM_PROTOCOL_VERSION_MINOR 1  /* 1.1: GCOM_CREATE_PORT_REQUEST.Flags */
 
 typedef struct _GCOM_VERSION_INFO {
     USHORT Major;             /* Driver version major */

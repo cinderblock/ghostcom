@@ -119,10 +119,11 @@ GcomFindFreePortNumber(
 
 NTSTATUS
 GcomPortPairCreate(
-    _In_  WDFDRIVER Driver,
-    _In_  PGCOM_DEVICE_CTX DevCtx,
-    _In_  ULONG RequestedPortNumber,
-    _Out_ PGCOM_PORT_PAIR* OutPortPair
+    _In_     WDFDRIVER Driver,
+    _In_     PGCOM_DEVICE_CTX DevCtx,
+    _In_     ULONG RequestedPortNumber,
+    _In_opt_ WDFFILEOBJECT OwnerFile,
+    _Out_    PGCOM_PORT_PAIR* OutPortPair
 )
 {
     NTSTATUS status;
@@ -236,6 +237,9 @@ GcomPortPairCreate(
     InterlockedExchange(&pp->Active, TRUE);
     pp->RefCount = 1;
     pp->Destroying = 0;    /* Single-shot teardown latch; see driver.h. */
+    /* Set before the companion device exists, so its first open is
+     * guaranteed to see (and clear) it. */
+    pp->OwnerFile = OwnerFile;
 
     /* Initialize ring buffers. */
     status = GcomRingInit(&pp->ComToCompanion, GCOM_RING_BUFFER_SIZE);

@@ -82,7 +82,7 @@
 
   **Note**: fix is in source; requires driver rebuild to take effect.
 
-- [ ] **Port pair leaks on abnormal process exit (driver lifecycle is IOCTL-driven,
+- [x] **Port pair leaks on abnormal process exit (driver lifecycle is IOCTL-driven,
   not handle-close-driven)**: If the process that created a port dies without calling
   `VirtualPort.destroy()` — SIGKILL, `TaskManager → End task`, Claude Code's
   `TaskStop`, or a crash before the shutdown handlers run — the kernel driver keeps
@@ -112,6 +112,14 @@
   now" request). See `driver/windows/src/companion.c:64-87`, `driver/windows/src/comport.c:69-98`,
   `driver/windows/src/portpair.c:338-445` (existing `GcomPortPairDestroy`), and
   `driver/windows/src/portpair.c:652-673` (refcount).
+
+  **Fixed.** Closing the companion handle already destroyed the pair; the
+  remaining hole was a port created but never attached. Protocol 1.1 adds
+  `GCOM_CREATE_FLAG_OWNED_BY_HANDLE`: the creating control handle owns the
+  port until a companion opens it, and its `EvtFileCleanup` destroys ports it
+  still owns. The Node binding creates on one process-lifetime control handle
+  with the flag. The Rust, Python and Go bindings don't use it yet (entry
+  below). Covered by `node/tests/process-exit.test.ts`.
 
 - [ ] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
   create/destroy round-trip — no crash, no kill, explicit `IOCTL_GCOM_DESTROY_PORT` —

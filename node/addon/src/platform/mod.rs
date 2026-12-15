@@ -172,8 +172,9 @@ pub trait PortBackend {
 
     // ── Control-device operations (synchronous) ──────────────────
 
-    /// Allocate a new virtual COM port pair in the driver.
-    fn create_port(control: Self::Handle, port_number: u32)
+    /// Allocate a new virtual COM port pair in the driver. `flags` are
+    /// `GCOM_CREATE_FLAG_*` from [`crate::wire`].
+    fn create_port(control: Self::Handle, port_number: u32, flags: u32)
         -> napi::Result<GcomCreatePortResponse>;
 
     /// Tear down an existing port pair.

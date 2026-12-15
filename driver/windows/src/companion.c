@@ -50,6 +50,13 @@ GcomCompEvtFileCreate(
     /* Take a reference for this file handle. */
     GcomPortPairAddRef(pp);
 
+    /*
+     * Ownership passes from the creating control handle (if any) to
+     * this companion handle, whose close already destroys the pair.
+     * Races the owner's control-handle cleanup; see driver.h.
+     */
+    InterlockedExchangePointer(&pp->OwnerFile, NULL);
+
     /* Set up the file context. */
     PGCOM_FILE_CTX fileCtx = GcomGetFileContext(FileObject);
     fileCtx->FileType = GcomFileTypeCompanion;

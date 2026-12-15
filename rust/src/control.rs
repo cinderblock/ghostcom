@@ -136,7 +136,12 @@ impl Control {
     /// `port_number` of 0 asks the driver to auto-assign the lowest
     /// free number.
     pub fn create_port(&self, port_number: u32) -> Result<GcomCreatePortResponse> {
-        let request = GcomCreatePortRequest { port_number };
+        // No GCOM_CREATE_FLAG_OWNED_BY_HANDLE: `ghostcom create` relies on
+        // the port outliving this process.
+        let request = GcomCreatePortRequest {
+            port_number,
+            flags: 0,
+        };
         let mut response = GcomCreatePortResponse::default();
 
         let in_size = mem::size_of::<GcomCreatePortRequest>();

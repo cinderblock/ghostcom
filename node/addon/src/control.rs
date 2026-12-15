@@ -1,17 +1,26 @@
 //! Control device operations — create, destroy, list virtual ports.
 //!
 //! These functions communicate with the driver's control device through
-//! the platform `Backend`. Each one opens the control device, performs a
-//! single operation, and closes. That's slightly less efficient than
-//! holding a long-lived handle but avoids cross-thread handle sharing
-//! for these one-shot ops.
+//! the platform `Backend`. Most open the control device, perform a single
+//! operation, and close: queries read-only, destroy read-write.
+//!
+//! `create_port` is the exception. It creates every port on one control
+//! handle that lives as long as this process, with
+//! `GCOM_CREATE_FLAG_OWNED_BY_HANDLE`: until the port's companion is
+//! opened, that handle owns it, so if the process dies in between (killed,
+//! crashed) the OS closes the handle and the driver destroys the port.
+//! Once the companion is open its handle owns the port instead.
+
+use std::sync::Mutex;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use crate::error;
 use crate::platform::{Backend, PortBackend};
-use crate::wire::{GCOM_PROTOCOL_VERSION_MAJOR, GCOM_PROTOCOL_VERSION_MINOR};
+use crate::wire::{
+    GCOM_CREATE_FLAG_OWNED_BY_HANDLE, GCOM_PROTOCOL_VERSION_MAJOR, GCOM_PROTOCOL_VERSION_MINOR,
+};
 
 type Handle = <Backend as PortBackend>::Handle;
 
@@ -62,17 +71,31 @@ fn with_control_read<T>(f: impl FnOnce(Handle) -> napi::Result<T>) -> napi::Resu
     result
 }
 
+/// The process-lifetime control handle that owns ports until their
+/// companion opens (see the module docs). Opened on first use and never
+/// closed: process exit closes it, which is the point.
+static OWNER_CONTROL: Mutex<Option<Handle>> = Mutex::new(None);
+
+fn owner_control() -> napi::Result<Handle> {
+    let mut owner = OWNER_CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(handle) = *owner {
+        return Ok(handle);
+    }
+    let handle = open_control_rw()?;
+    *owner = Some(handle);
+    Ok(handle)
+}
+
 /// Create a new virtual COM port pair.
 ///
 /// `port_number`: 0 for auto-assignment, or a specific COM port number.
 #[napi]
 pub fn create_port(port_number: u32) -> Result<CreatePortResult> {
-    with_control(|handle| {
-        let response = Backend::create_port(handle, port_number)?;
-        Ok(CreatePortResult {
-            port_number: response.port_number,
-            companion_index: response.companion_index,
-        })
+    let response =
+        Backend::create_port(owner_control()?, port_number, GCOM_CREATE_FLAG_OWNED_BY_HANDLE)?;
+    Ok(CreatePortResult {
+        port_number: response.port_number,
+        companion_index: response.companion_index,
     })
 }
 

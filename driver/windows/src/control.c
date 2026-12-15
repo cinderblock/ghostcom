@@ -53,6 +53,63 @@ VOID GcomControlDeviceInvalidate(VOID)
 }
 
 
+/* ── Control handle cleanup: reap ports it still owns ─────────── */
+
+/*
+ * IRP_MJ_CLEANUP for a control handle — the last user handle to it has
+ * closed, including when its process exits or is killed. Destroy every
+ * port this handle created with GCOM_CREATE_FLAG_OWNED_BY_HANDLE that no
+ * companion has opened yet. Ports a companion has opened are owned by
+ * that companion handle and are not touched.
+ *
+ * This closes the crash leak the companion-close auto-destroy could not
+ * reach: a process killed between creating a port and opening its
+ * companion (ISSUES.md "Port pair leaks on abnormal process exit").
+ */
+static EVT_WDF_FILE_CLEANUP GcomControlEvtFileCleanup;
+
+static VOID
+GcomControlEvtFileCleanup(
+    _In_ WDFFILEOBJECT FileObject
+)
+{
+    PGCOM_DEVICE_CTX devCtx = g_DevCtx;
+    PGCOM_PORT_PAIR doomed[GCOM_MAX_PORTS];
+    ULONG count = 0;
+
+    if (!devCtx) {
+        return;
+    }
+
+    /*
+     * Same shape as GcomHandleDestroyPort: claim and unlink under the
+     * table lock with a reference held, destroy outside it.
+     */
+    WdfWaitLockAcquire(devCtx->PortTableLock, NULL);
+    for (ULONG i = 0; i < GCOM_MAX_PORTS; i++) {
+        PGCOM_PORT_PAIR pp = devCtx->Ports[i];
+        if (GCOM_PORT_IS_VALID(pp) && pp->Active &&
+            InterlockedCompareExchangePointer(&pp->OwnerFile, NULL,
+                                              FileObject) == FileObject)
+        {
+            GcomPortPairAddRef(pp);
+            doomed[count++] = pp;
+            devCtx->Ports[i] = NULL;
+            devCtx->PortCount--;
+        }
+    }
+    WdfWaitLockRelease(devCtx->PortTableLock);
+
+    for (ULONG i = 0; i < count; i++) {
+        TraceEvents(0, 0, "Owner handle closed before a companion opened: "
+                    "destroying COM%lu", doomed[i]->PortNumber);
+        InterlockedExchange(&doomed[i]->Active, FALSE);
+        GcomPortPairDestroy(devCtx, doomed[i]);
+        GcomPortPairRelease(doomed[i]);
+    }
+}
+
+
 /* ── Create the control device ────────────────────────────────── */
 
 NTSTATUS
@@ -92,6 +149,17 @@ GcomControlDeviceCreate(
     }
 
     WdfDeviceInitSetIoType(controlInit, WdfDeviceIoBuffered);
+
+    /* File objects, so a port can be owned by the handle that made it. */
+    {
+        WDF_FILEOBJECT_CONFIG fileConfig;
+        WDF_FILEOBJECT_CONFIG_INIT(&fileConfig,
+                                   WDF_NO_EVENT_CALLBACK,
+                                   WDF_NO_EVENT_CALLBACK,
+                                   GcomControlEvtFileCleanup);
+        WdfDeviceInitSetFileObjectConfig(controlInit, &fileConfig,
+                                         WDF_NO_OBJECT_ATTRIBUTES);
+    }
 
     /* Create the control device.
      * Note: Control devices cannot have a ParentObject set via
@@ -157,13 +225,26 @@ GcomHandleCreatePort(
     size_t inputLen, outputLen;
     PGCOM_PORT_PAIR portPair = NULL;
 
-    /* Validate buffers. */
+    /* Validate buffers. A protocol 1.0 request is PortNumber alone. */
     status = WdfRequestRetrieveInputBuffer(
-        Request, sizeof(GCOM_CREATE_PORT_REQUEST),
+        Request, GCOM_CREATE_PORT_REQUEST_V1_0_SIZE,
         (PVOID*)&input, &inputLen
     );
     if (!NT_SUCCESS(status)) {
         WdfRequestComplete(Request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+
+    ULONG flags = (inputLen >= sizeof(GCOM_CREATE_PORT_REQUEST)) ? input->Flags : 0;
+    if (flags & ~GCOM_CREATE_FLAGS_VALID) {
+        WdfRequestComplete(Request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    WDFFILEOBJECT owner = (flags & GCOM_CREATE_FLAG_OWNED_BY_HANDLE)
+                              ? WdfRequestGetFileObject(Request)
+                              : NULL;
+    if ((flags & GCOM_CREATE_FLAG_OWNED_BY_HANDLE) && owner == NULL) {
+        WdfRequestComplete(Request, STATUS_INVALID_DEVICE_STATE);
         return;
     }
 
@@ -178,7 +259,7 @@ GcomHandleCreatePort(
 
     /* Create the port pair (need the WDFDRIVER for creating control devices). */
     WDFDRIVER driver = WdfDeviceGetDriver(DevCtx->ControlDevice);
-    status = GcomPortPairCreate(driver, DevCtx, input->PortNumber, &portPair);
+    status = GcomPortPairCreate(driver, DevCtx, input->PortNumber, owner, &portPair);
     if (!NT_SUCCESS(status)) {
         WdfRequestComplete(Request, status);
         return;
