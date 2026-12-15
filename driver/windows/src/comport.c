@@ -191,6 +191,17 @@ GcomComPortCreate(
     WdfDeviceInitSetIoType(deviceInit, WdfDeviceIoBuffered);
     WdfDeviceInitSetExclusive(deviceInit, FALSE);
 
+    /*
+     * A serial port, as serial.sys declares its devices. GetFileType()
+     * derives the handle type from this (FileFsDeviceInformation, answered
+     * by the I/O manager, not the driver): FILE_DEVICE_SERIAL_PORT gives
+     * FILE_TYPE_CHAR, while WDF's default FILE_DEVICE_UNKNOWN gives
+     * FILE_TYPE_UNKNOWN. The C runtime's _wopen() rejects an unknown type
+     * with EACCES, so Python's open(r"\\.\COM<N>", "r+b") failed here
+     * while plain CreateFileW worked (ISSUES.md).
+     */
+    WdfDeviceInitSetDeviceType(deviceInit, FILE_DEVICE_SERIAL_PORT);
+
     /* Configure file object support (for tracking open/close). */
     WDF_FILEOBJECT_CONFIG_INIT(&fileConfig,
                                GcomComEvtFileCreate,

@@ -270,7 +270,7 @@
   direct FFI call works. The `serialport` library also uses sharing flags and opens
   successfully.
 
-- [ ] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
+- [x] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
   blackhole CI VM, `open(r"\\.\COM1", "r+b", buffering=0)` on a freshly
   created port raised `PermissionError: [Errno 13] Permission denied`
   (Python 3.15.3, CI run 49421205376, `python/tests/test_driver.py`), while
@@ -279,6 +279,14 @@
   the VM. Matters because plain `open()` is how many Python scripts talk to
   a serial device; the binding test now opens the COM side with
   `CreateFileW` instead.
+
+  **Fixed**: the COM device was `FILE_DEVICE_UNKNOWN` (WDF's default), so
+  `GetFileType()` returned `FILE_TYPE_UNKNOWN`, which the C runtime's
+  `_wopen()` turns into `EACCES` (UCRT `lowio/open.cpp`). Rust's file API
+  never asks. It is now `FILE_DEVICE_SERIAL_PORT`, as serial.sys declares
+  its ports, so the handle is `FILE_TYPE_CHAR`. `python/tests/test_driver.py`
+  opens the COM side with plain `open()` again, and
+  `test_com_is_a_character_device` checks the type.
 
 - [ ] **`bun run build:driver` fails at the test-signing step**: the driver
   compiles, then signing dies with:

@@ -124,6 +124,9 @@ to the Rust CLI's framing.
 
 ## Notes
 
+- Creating and destroying ports, and opening a port's companion
+  (`Port.open`, `--attach`), need Administrator rights; listing ports
+  doesn't. Any user can open the COM side, with plain `open()` too.
 - The driver releases a port when its companion handle closes, so a
   port does **not** outlive the process holding it — including one
   reached with `--attach`. That is driver behaviour, not a binding
