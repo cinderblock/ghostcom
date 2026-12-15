@@ -2538,3 +2538,48 @@ has not been loaded on ARM64 hardware.
   defines: they are link-time helpers, not missing declarations.
 - When something links on x64 but not ARM64, diff against the WDK's
   `WindowsDriver.<arch>.props` first; this project gets none of it for free.
+
+
+## 2026-12-14 — Five driver bugs: devnode leak, crash leak, lost signals, read timeouts, control ACL
+
+Branch `fix/driver-bugs`, plan `plans/driver-bugs.md`. Nothing was
+installed, loaded or rebooted on the dev host: the driver was only
+compiled there (`scripts/build-driver.ps1 -NoSign`), and every test ran
+in the blackhole CI VM. One commit per bug, each with a regression test
+in `node/tests/`.
+
+### What changed
+
+- **Read timeouts** (`comport.c`): COM reads now follow serial.sys. The
+  head of `ComReadQueue` becomes a driver-owned "current read" that
+  accumulates bytes; one WDF timer per port enforces the total and
+  interval deadlines. MAXDWORD/0/0 returns at once, MAXDWORD/MAXDWORD/c
+  returns on the first byte or after c ms, anything else uses
+  mult×N+const and the interval. A timeout completes `STATUS_TIMEOUT`
+  (a success code) with the bytes so far. MAXDWORD×3 is rejected with
+  `STATUS_INVALID_PARAMETER`, as serial.sys does. All-zero keeps the old
+  "complete on any data" (ISSUES.md, Known Limitations).
+- **Lost signal changes** (`portpair.c`, `companion.c`): the changed mask
+  is latched under `SignalLock` and cleared only when a wait delivers it;
+  a wait that finds it nonzero completes at once.
+- **Control ACL** (`control.c`): `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)`.
+  The IOCTL access bits already split create/destroy (write) from
+  list/version (read); the addon now opens read-only for queries.
+- **Crash leak** (`control.c`, protocol 1.1): companion close already
+  destroyed the pair; the hole was a port never attached.
+  `GCOM_CREATE_FLAG_OWNED_BY_HANDLE` makes the creating control handle the
+  owner until a companion opens; the control device's `EvtFileCleanup`
+  destroys ports it still owns. 1.0 requests (4 bytes) are still accepted.
+- **Devnode leak** (Node addon): there is no supported kernel API to
+  uninstall a devnode, and only the Ports class installer's `DIF_REMOVE`
+  releases the ComDB claim. `destroyPort` now waits for the child to go
+  non-present and calls `DiUninstallDevice`. `CM_Uninstall_DevNode` was
+  rejected: it skips the class installer, so the claim survives.
+
+### Do not
+
+- Do not "fix" the devnode leak in the driver by deleting `Enum` keys or
+  editing ComDB: both belong to PnP and msports.
+- Do not make owned-by-handle the default create: every binding opens the
+  control device per call, so the port would die before its companion
+  opens, and `ghostcom create` relies on ports outliving the command.
