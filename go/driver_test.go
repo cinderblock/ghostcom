@@ -10,20 +10,26 @@
 //	go test -c -tags driver -o ghostcom-driver.test.exe .
 //	ghostcom-driver.test.exe -test.v
 //
-// Don't run them on a workstation: every create/destroy cycle leaves a
-// phantom devnode behind (ISSUES.md, "Destroying a port leaves its PnP
-// devnode and ComDB claim behind").
+// Don't run them on a workstation: they create and uninstall real
+// devices, kill child processes and need administrator rights, and the
+// driver only ever runs in the CI VM.
 //
 // The scenario matches rust/tests/driver.rs and
-// python/tests/test_driver.py; keep the three in step.
+// python/tests/test_driver.py; keep the three in step. The devnode-cleanup
+// and process-exit cases mirror node/tests/devnode-cleanup.test.ts and
+// node/tests/process-exit.test.ts.
 
 package ghostcom_test
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,5 +273,256 @@ func TestSetSignalsRoundTrip(t *testing.T) {
 		if got != want {
 			t.Errorf("set_signals%v read back %v", want, got)
 		}
+	}
+}
+
+// ── devnode cleanup ───────────────────────────────────────────
+
+// ps runs a PowerShell script and returns its trimmed stdout. These
+// checks read PnP and the registry independently of the binding.
+func ps(t *testing.T, script string) string {
+	t.Helper()
+	out, err := exec.Command(`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+		"-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script).Output()
+	if err != nil {
+		t.Fatalf("powershell: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// devnodePorts lists the port numbers of every GCOM\COMPORT devnode,
+// present or not. The driver makes the port number the PDO's instance
+// ID; PnP may prefix it.
+func devnodePorts(t *testing.T) []uint32 {
+	out := ps(t, `Get-PnpDevice -ErrorAction SilentlyContinue |
+		Where-Object { $_.InstanceId -like 'GCOM\COMPORT\*' } |
+		ForEach-Object { $_.InstanceId }`)
+	var ports []uint32
+	for _, id := range strings.Split(out, "\n") {
+		id = strings.TrimSpace(id)
+		leaf := id[strings.LastIndexByte(id, '\\')+1:]
+		leaf = leaf[strings.LastIndexByte(leaf, '&')+1:]
+		if n, err := strconv.ParseUint(leaf, 10, 32); err == nil {
+			ports = append(ports, uint32(n))
+		}
+	}
+	return ports
+}
+
+func hasDevnode(t *testing.T, n uint32) bool {
+	for _, p := range devnodePorts(t) {
+		if p == n {
+			return true
+		}
+	}
+	return false
+}
+
+// installedInPorts reports whether COM<n> is installed in the Ports class
+// (which is what claims its number).
+func installedInPorts(t *testing.T, n uint32) bool {
+	return strings.Contains(ps(t, fmt.Sprintf(
+		`Get-PnpDevice -Class Ports -Status OK -ErrorAction SilentlyContinue |
+			Where-Object { $_.FriendlyName -match '\(COM%d\)' } |
+			ForEach-Object { 'OK' }`, n)), "OK")
+}
+
+// comDBClaims reports whether COM<n> is claimed in the COM Name Arbiter
+// database.
+func comDBClaims(t *testing.T, n uint32) bool {
+	out := ps(t, `(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\COM Name Arbiter' -Name ComDB).ComDB -join ','`)
+	var data []byte
+	for _, b := range strings.Split(out, ",") {
+		if v, err := strconv.ParseUint(strings.TrimSpace(b), 10, 8); err == nil {
+			data = append(data, byte(v))
+		}
+	}
+	i := int(n) - 1
+	return i>>3 < len(data) && (data[i>>3]>>(i&7))&1 == 1
+}
+
+func waitFor(limit, poll time.Duration, check func() bool) bool {
+	deadline := time.Now().Add(limit)
+	for {
+		if check() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(poll)
+	}
+}
+
+func TestDestroyRemovesDevnodeAndComDBClaim(t *testing.T) {
+	c := openControl(t)
+	p, err := c.CreatePort(0)
+	if err != nil {
+		t.Fatalf("create a port: %v", err)
+	}
+	n := p.PortNumber
+	destroyed := false
+	defer func() {
+		if !destroyed {
+			c.DestroyPort(p.CompanionIndex)
+		}
+	}()
+
+	// Let PnP enumerate it and msports install it (that is what claims the
+	// COM number), so there is something to leak.
+	if !waitFor(20*time.Second, 500*time.Millisecond, func() bool { return installedInPorts(t, n) }) {
+		t.Fatalf("COM%d was never installed", n)
+	}
+	if !hasDevnode(t, n) {
+		t.Fatalf("COM%d has no devnode", n)
+	}
+	if !comDBClaims(t, n) {
+		t.Fatalf("COM%d is not claimed in ComDB", n)
+	}
+
+	if err := c.DestroyPort(p.CompanionIndex); err != nil {
+		t.Fatalf("destroy the port: %v", err)
+	}
+	destroyed = true
+
+	if !waitFor(5*time.Second, 500*time.Millisecond, func() bool { return !hasDevnode(t, n) }) {
+		t.Errorf("COM%d's devnode survived destroy", n)
+	}
+	if comDBClaims(t, n) {
+		t.Errorf("COM%d's ComDB claim survived destroy", n)
+	}
+}
+
+// ── process exit ──────────────────────────────────────────────
+
+const (
+	childEnv  = "GHOSTCOM_TEST_CHILD"
+	childMark = "GHOSTCOM_TEST_CHILD_PORT "
+)
+
+// TestProcessExitChild is not a real test: it is the child process for the
+// process-exit tests, which re-run this binary with only it selected and
+// GHOSTCOM_TEST_CHILD set. It creates a port, opens its companion if
+// asked, reports the companion index, then idles until killed. Without
+// the variable it does nothing.
+func TestProcessExitChild(t *testing.T) {
+	mode := os.Getenv(childEnv)
+	if mode == "" {
+		return
+	}
+	c, err := ghostcom.OpenControl()
+	if err != nil {
+		t.Fatalf("child: open the control device: %v", err)
+	}
+	p, err := c.CreatePort(0)
+	if err != nil {
+		t.Fatalf("child: create a port: %v", err)
+	}
+	if mode == "open" {
+		if _, err := ghostcom.OpenPort(p.CompanionIndex, p.PortNumber); err != nil {
+			t.Fatalf("child: open the companion: %v", err)
+		}
+	}
+	fmt.Printf("%s%d\n", childMark, p.CompanionIndex)
+	select {}
+}
+
+// runAndKill runs TestProcessExitChild in a child process, waits for it to
+// report its port, then kills it (TerminateProcess: no deferred calls, no
+// destroy). Returns the port's companion index.
+func runAndKill(t *testing.T, openCompanion bool) uint32 {
+	t.Helper()
+	mode := "create"
+	if openCompanion {
+		mode = "open"
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessExitChild$")
+	cmd.Env = append(os.Environ(), childEnv+"="+mode)
+	cmd.Stderr = os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the child: %v", err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+
+	reported := make(chan uint32, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			if rest, ok := strings.CutPrefix(sc.Text(), childMark); ok {
+				if n, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 32); err == nil {
+					reported <- uint32(n)
+				}
+				return
+			}
+		}
+	}()
+	select {
+	case ci := <-reported:
+		return ci
+	case <-time.After(15 * time.Second):
+		t.Fatal("the child never reported its port")
+		panic("unreachable")
+	}
+}
+
+func isListed(t *testing.T, c *ghostcom.Control, companionIndex uint32) bool {
+	ports, err := c.ListPorts()
+	if err != nil {
+		t.Fatalf("list ports: %v", err)
+	}
+	for _, p := range ports {
+		if p.CompanionIndex == companionIndex {
+			return true
+		}
+	}
+	return false
+}
+
+func waitGone(t *testing.T, c *ghostcom.Control, companionIndex uint32) bool {
+	return waitFor(5*time.Second, 100*time.Millisecond, func() bool { return !isListed(t, c, companionIndex) })
+}
+
+func TestUnattachedPortDiesWithItsKilledCreator(t *testing.T) {
+	c := openControl(t)
+	ci := runAndKill(t, false)
+	defer c.DestroyPort(ci)
+	if !waitGone(t, c, ci) {
+		t.Fatal("a port whose companion was never opened outlived its killed creator")
+	}
+}
+
+func TestAttachedPortDiesWithItsKilledOwner(t *testing.T) {
+	c := openControl(t)
+	ci := runAndKill(t, true)
+	defer c.DestroyPort(ci)
+	if !waitGone(t, c, ci) {
+		t.Fatal("a port with an open companion outlived its killed owner")
+	}
+}
+
+func TestCreatedPortStaysWhileItsProcessLives(t *testing.T) {
+	// Created through a Control that is then closed: that must not destroy
+	// it either.
+	other, err := ghostcom.OpenControl()
+	if err != nil {
+		t.Fatalf("open the control device: %v", err)
+	}
+	p, err := other.CreatePort(0)
+	other.Close()
+	if err != nil {
+		t.Fatalf("create a port: %v", err)
+	}
+	c := openControl(t)
+	defer c.DestroyPort(p.CompanionIndex)
+	time.Sleep(300 * time.Millisecond)
+	if !isListed(t, c, p.CompanionIndex) {
+		t.Fatal("a port this process created vanished while the process lives")
 	}
 }
