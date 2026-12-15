@@ -367,8 +367,13 @@
   Create and destroy need Administrators or SYSTEM; list and version stay
   open to everyone. Covered by `node/tests/control-acl.test.ts`.
 
-- [ ] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
+- [x] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
   `SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`, so any user can open a free
   companion and attach to a port an administrator created. To reproduce:
   create a port elevated, then open `\\.\GCOM<N>` from a non-admin shell.
   Why it matters: a non-admin can take over the device side of a port.
+
+  **Fixed**: companion devices are now `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, with
+  no access for anyone else (zero-access and sub-path opens included). The
+  COM side keeps its ACL, so any user can still open `\\.\COM<N>`.
+  Covered by `node/tests/companion-acl.test.ts`.

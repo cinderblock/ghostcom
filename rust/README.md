@@ -88,6 +88,10 @@ producer | ghostcom --number 53         # feed the app
 > port does **not** outlive the `ghostcom` process — including one you
 > reached with `--attach`. That is driver behaviour, not a CLI choice.
 
+> Creating and destroying ports, and opening a port's companion (`Port::open`,
+> `--attach`), need Administrator rights; listing ports doesn't. Any
+> user can open the COM side.
+
 ### Watching signals
 
 The COM side configures the port as if it were real hardware. None of

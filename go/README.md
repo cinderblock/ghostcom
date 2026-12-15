@@ -137,6 +137,9 @@ to the Rust and Python CLIs.
 - The driver releases a port when its companion handle closes, so a port
   does not outlive the process holding it — including one reached with
   `--attach`.
+- Creating and destroying ports, and opening a port's companion
+  (`OpenPort`, `--attach`), need Administrator rights; listing ports
+  doesn't. Any user can open the COM side.
 - The driver's `changed_mask` is approximate: one `SetCommState` from the
   COM side produces several notifications, and a parity change can arrive
   flagged `baud`. The snapshot in each record is the reliable part.
