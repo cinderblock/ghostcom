@@ -18,7 +18,7 @@
   Secondary fix: read errors were only printed to stderr; now delivered to the
   registered JS error callback. Fixed.
 
-- [ ] **`companion → COM` data path requires driver rebuild (ReadIntervalTimeout
+- [x] **`companion → COM` data path requires driver rebuild (ReadIntervalTimeout
   fix)**: `serialport` (and .NET `SerialPort`) use a two-phase read strategy:
   first a 1-byte `ReadFileEx` (APC-based), then a `ReadFile` with
   `ReadIntervalTimeout = MAXDWORD` to drain any remaining bytes. Our driver pends
@@ -30,7 +30,11 @@
   `ReadIntervalTimeout == MAXDWORD` and both total-timeout fields are 0, complete
   the request immediately with 0 bytes.
   
-  **Status**: fix is in source; requires driver rebuild + reinstall.
+  **Fixed** for every COMMTIMEOUTS combination, not just this one: COM-side
+  reads now follow serial.sys (interval, total multiplier and constant,
+  MAXDWORD/MAXDWORD/constant, MAXDWORD/0/0; a timeout completes with
+  `STATUS_TIMEOUT` and the bytes so far). Covered by
+  `node/tests/read-timeouts.test.ts`.
 
 - [ ] **`serialport` + Bun: `uv_async_send` from native threads doesn't wake Bun's
   event loop**: The driver itself is correct (verified by testing with Python,
@@ -178,6 +182,12 @@
   registry edit) *will* silently desync our symlink and SERIALCOMM entry
   from what Windows reports. Unreachable through normal use, accepted, not
   defended against.
+
+- **All-zero COMMTIMEOUTS complete a COM read on the first data.** serial.sys
+  treats 0/0/0 as "no timeout" and waits until the whole buffer is filled;
+  GhostCOM completes with whatever has arrived once anything has. Every other
+  combination follows serial.sys. Kept because existing callers, and the test
+  suite, read with all-zero timeouts and a buffer larger than the message.
 
 - [ ] **Duplicate PnP device nodes**: `devcon install` sometimes creates a second
   device node (e.g., `ROOT\SYSTEM\0001` and `ROOT\SYSTEM\0002`) when one already

@@ -125,8 +125,31 @@ typedef struct _GCOM_PORT_PAIR {
     /* COM-side WaitCommEvent queue */
     WDFQUEUE             WaitMaskQueue;
 
-    /* Serial timeouts (set by COM side) */
+    /* Serial timeouts (set by COM side). Protected by DataLock. */
     SERIAL_TIMEOUTS      Timeouts;
+
+    /*
+     * The COM read being serviced, serial.sys style. Reads queue FIFO
+     * in ComReadQueue; the head is retrieved into ComCurrentRead, which
+     * accumulates bytes until its COMMTIMEOUTS condition is met (full
+     * buffer, first byte, or a total/interval deadline enforced by
+     * ComReadTimer). All fields below are protected by DataLock.
+     *
+     * Outside a DataLock section ComCurrentRead, when set, is always
+     * marked cancelable. If WdfRequestUnmarkCancelable reports that a
+     * cancel is already under way, ComCurrentReadCancelling is set and
+     * the cancel callback completes and clears it.
+     */
+    WDFREQUEST           ComCurrentRead;
+    BOOLEAN              ComCurrentReadCancelable;
+    BOOLEAN              ComCurrentReadCancelling;
+    UCHAR                ComReadMode;           /* GCOM_READ_MODE_* */
+    ULONG                ComReadLength;         /* Requested bytes */
+    ULONG                ComReadDone;           /* Bytes copied so far */
+    ULONGLONG            ComReadTotalDeadline;  /* Interrupt time; 0 = none */
+    ULONGLONG            ComReadIntervalTicks;  /* 100 ns units; 0 = none */
+    ULONGLONG            ComReadLastByteTime;   /* Interrupt time */
+    WDFTIMER             ComReadTimer;          /* Parented to ComDevice */
 
     /* Statistics */
     SERIALPERF_STATS     PerfStats;
@@ -293,7 +316,31 @@ EVT_WDF_IO_QUEUE_IO_READ           GcomComEvtRead;
 EVT_WDF_IO_QUEUE_IO_WRITE          GcomComEvtWrite;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL GcomComEvtIoctl;
 EVT_WDF_DEVICE_FILE_CREATE          GcomComEvtFileCreate;
+EVT_WDF_FILE_CLEANUP                GcomComEvtFileCleanup;
 EVT_WDF_FILE_CLOSE                  GcomComEvtFileClose;
+
+/* COM read modes, decided from COMMTIMEOUTS when a read starts. */
+#define GCOM_READ_MODE_GENERAL     0  /* Full buffer, or total/interval timeout */
+#define GCOM_READ_MODE_IMMEDIATE   1  /* MAXDWORD/0/0: whatever is buffered now */
+#define GCOM_READ_MODE_FIRST_BYTE  2  /* Complete as soon as any byte is in */
+
+/*
+ * Serve COM-side reads from the CompanionToCom ring, then resume pended
+ * companion writes into the space that frees, until neither makes
+ * progress. Caller holds DataLock. Call after anything that adds data to
+ * CompanionToCom or queues a COM read.
+ */
+VOID GcomComPumpLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+);
+
+/*
+ * Destroy path: complete the current COM read and stop its timer.
+ * PASSIVE_LEVEL, after ComReadQueue has been NULLed under DataLock.
+ */
+VOID GcomComShutdownReads(
+    _In_ PGCOM_PORT_PAIR PortPair
+);
 
 /* ── Function prototypes: companion.c ─────────────────────────── */
 
@@ -366,8 +413,10 @@ VOID GcomDrainRingToReads(
     _In_ WDFQUEUE ReadQueue
 );
 
-/* Satisfy pending writes into the ring buffer. */
-VOID GcomDrainWritesToRing(
+/* Satisfy pending writes into the ring buffer. Returns the bytes added
+ * to the ring. PeerReadQueue may be NULL (the COM side is served by
+ * GcomComPumpLocked instead). */
+ULONG GcomDrainWritesToRing(
     _In_ PGCOM_RING_BUFFER Ring,
     _In_ WDFQUEUE WriteQueue,
     _In_ WDFQUEUE PeerReadQueue

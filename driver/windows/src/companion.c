@@ -457,9 +457,7 @@ GcomCompEvtWrite(
         KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
             "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
             bytesWritten));
-        if (pp->ComReadQueue) {
-            GcomDrainRingToReads(&pp->CompanionToCom, pp->ComReadQueue);
-        }
+        GcomComPumpLocked(pp);
     }
 
     /*
@@ -486,7 +484,8 @@ GcomCompEvtWrite(
              */
             GcomDrainWritesToRing(&pp->CompanionToCom,
                                   pp->CompWriteQueue,
-                                  pp->ComReadQueue);
+                                  NULL);
+            GcomComPumpLocked(pp);
         }
 
         WdfSpinLockRelease(pp->DataLock);

@@ -40,6 +40,9 @@ const TESTS = [
   "node/tests/robustness.test.ts",
   "node/tests/port-selection.test.ts",
   "node/tests/error-injection.test.ts",
+  // Driver-semantics regressions (plans/driver-bugs.md).
+  // Full COMMTIMEOUTS semantics on COM-side reads.
+  "node/tests/read-timeouts.test.ts",
   // Writes larger than the 64 KB ring — the only coverage of the
   // driver's pend/resume path. Every other file writes <=32 KB, which
   // always fits and never pends, which is how a deadlock there went

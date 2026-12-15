@@ -449,6 +449,14 @@ GcomPortPairDestroy(
     WdfSpinLockRelease(PortPair->DataLock);
 
     /*
+     * The current COM read is driver-owned, not in a queue, so deleting
+     * the device would not complete it. Complete it, wait out any cancel
+     * callback that already holds it, and stop its timer, all before the
+     * device (and the timer with it) and DataLock go away.
+     */
+    GcomComShutdownReads(PortPair);
+
+    /*
      * Delete the COM port and companion WDFDEVICE objects.
      *
      * WdfObjectDelete on a device automatically:
@@ -597,14 +605,15 @@ GcomDrainRingToReads(
 
 /* ── Drain pending write IRPs into ring buffer ────────────────── */
 
-VOID
+ULONG
 GcomDrainWritesToRing(
     _In_ PGCOM_RING_BUFFER Ring,
     _In_ WDFQUEUE WriteQueue,
-    _In_ WDFQUEUE PeerReadQueue
+    _In_opt_ WDFQUEUE PeerReadQueue
 )
 {
     WDFREQUEST writeReq;
+    ULONG totalAdded = 0;
 
     while (GcomRingWriteAvailable(Ring) > 0 &&
            NT_SUCCESS(WdfIoQueueRetrieveNextRequest(WriteQueue, &writeReq)))
@@ -637,6 +646,7 @@ GcomDrainWritesToRing(
                                          total - already);
             already += bytesWritten;
             wctx->BytesWritten = already;
+            totalAdded += bytesWritten;
         }
 
         /* Try to satisfy pending reads on the peer side. */
@@ -656,6 +666,8 @@ GcomDrainWritesToRing(
             break;
         }
     }
+
+    return totalAdded;
 }
 
 
