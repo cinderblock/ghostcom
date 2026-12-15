@@ -2576,6 +2576,25 @@ in `node/tests/`.
   non-present and calls `DiUninstallDevice`. `CM_Uninstall_DevNode` was
   rejected: it skips the class installer, so the claim survives.
 
+### Result
+
+PR #8, head `f7a4091`, CI run 49425639045: all 12 checks green. In the
+blackhole VM every suite file passed, the five new ones included
+(read-timeouts 9/9, signal-latch 1/1, control-acl 3/3, process-exit 3/3,
+devnode-cleanup 1/1), port-scaling 6/6 within budget (64-port test
+8.8 s), and the Rust, Python and Go binding tests passed. The post-run
+sweep found **nothing leaked**; the run before this fix left 56
+phantom devnodes.
+
+Before-fix proof, run 49428906096: master's driver and addon with only
+the new tests added (temporary branch, since deleted). Every new file
+failed: read-timeouts 5/9 (MAXDWORD/MAXDWORD/c, total constant, total
+multiplier, interval, MAXDWORD×3), signal-latch 1/1, control-acl 1/3
+(non-admin write open), process-exit 1/3 (never-attached port),
+devnode-cleanup 1/1. Its sweep removed 66 phantom devnodes. The cases
+that passed before were already correct; MAXDWORD/0/0 among them, which
+confirms the old "requires driver rebuild" entry was already in effect.
+
 ### Do not
 
 - Do not "fix" the devnode leak in the driver by deleting `Enum` keys or

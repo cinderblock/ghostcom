@@ -72,9 +72,10 @@ cinderblock/ghostcom). Never install or test the driver on the dev host.
 - [x] Driver compiles locally (no install): `build-driver.ps1 -NoSign`, no new warnings
 - [x] Addon clippy + cargo test, rust clippy, go vet, python import, typecheck
 - [x] ISSUES.md, node/README.md, run-tests.ts updated
-- [ ] **Current:** commit per bug, push, PR, driver-tests green
-- [ ] Record CI results in ATTEMPTS.md
-- [ ] Check port-scaling still fits its budget with the slower destroy
+- [x] Commit per bug, push, PR #8, driver-tests green (run 49425639045)
+- [x] Before-fix proof: every new file fails on master (run 49428906096)
+- [x] Record CI results in ATTEMPTS.md
+- [x] port-scaling still fits its budget (64-port test 8.8 s)
 
 ## Findings / gotchas
 
