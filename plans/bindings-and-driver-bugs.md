@@ -38,8 +38,8 @@ the open driver bugs. Production signing (4) is "not ready yet"; release
 3. [x] Driver bugs (other thread): merged as d30de87, PR #8
        (https://github.com/cinderblock/ghostcom/pull/8). Green on blackhole;
        each new test fails without its fix (run 49428906096).
-4. [ ] Signal tests open COM before waiting (covers the latch). Master CI:
-       watching.
+4. [x] Signal tests open COM before waiting (covers the latch). Master
+       CI green on 3cca0aa, run 49434304064: Node suite + all three bindings.
 
 ## Findings / gotchas
 
