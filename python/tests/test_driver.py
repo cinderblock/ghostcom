@@ -20,7 +20,6 @@ from __future__ import annotations
 import os
 import sys
 import threading
-import time
 import unittest
 
 from ghostcom import GCOM_PROTOCOL_VERSION_MAJOR, Control, Port
@@ -221,6 +220,10 @@ class DriverTests(unittest.TestCase):
         port = self.open_companion(info)
         watcher = port.watcher()
 
+        # Open the COM side before any wait is pending: the driver latches
+        # the change, so the first wait must still report it.
+        self.open_com(info)
+
         def wait_for_open():
             while True:
                 s = watcher.wait()
@@ -239,12 +242,6 @@ class DriverTests(unittest.TestCase):
 
         t = threading.Thread(target=run, daemon=True)
         t.start()
-        # Changes with no pending waiter are lost (ISSUES.md, "Signal
-        # changes with no pending waiter are lost"), so let the wait reach
-        # the driver first.
-        time.sleep(0.2)
-
-        self.open_com(info)
         t.join(TIMEOUT)
         if t.is_alive():
             port.cancel_io()  # unblock the watcher so the port can close

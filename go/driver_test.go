@@ -218,6 +218,10 @@ func TestCOMOpenSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Open the COM side before any wait is pending: the driver latches the
+	// change, so the first wait must still report it.
+	openCOM(t, p)
+
 	done := make(chan error, 1)
 	go func() {
 		for {
@@ -235,11 +239,6 @@ func TestCOMOpenSignal(t *testing.T) {
 			}
 		}
 	}()
-	// Changes with no pending waiter are lost (ISSUES.md, "Signal changes
-	// with no pending waiter are lost"), so let the wait reach the driver.
-	time.Sleep(200 * time.Millisecond)
-
-	openCOM(t, p)
 	select {
 	case err := <-done:
 		if err != nil {

@@ -154,6 +154,10 @@ fn com_open_signal() {
     let port = tp.open_companion();
     let mut watcher = port.watcher().unwrap();
 
+    // Open the COM side before any wait is pending: the driver latches the
+    // change, so the first wait must still report it.
+    let _com = tp.open_com();
+
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || loop {
         match watcher.wait() {
@@ -163,11 +167,6 @@ fn com_open_signal() {
             Err(e) => break tx.send(Err(e.to_string())).unwrap(),
         }
     });
-    // Changes with no pending waiter are lost (ISSUES.md, "Signal changes
-    // with no pending waiter are lost"), so let the wait reach the driver.
-    thread::sleep(Duration::from_millis(200));
-
-    let _com = tp.open_com();
     let got = rx.recv_timeout(TIMEOUT);
     if got.is_err() {
         // Unblock the watcher thread so the port can be torn down.

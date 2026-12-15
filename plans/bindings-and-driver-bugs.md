@@ -34,10 +34,12 @@ the open driver bugs. Production signing (4) is "not ready yet"; release
          `ghostcom-go-driver-tests-x64`; ci.yml runs all three after the
          Node suite.
    - [x] Green on blackhole: Rust, Go and Python 6/6 each, run
-         49423634966 (d48ff0b). bd80274 (read loop) re-run: watching.
-3. [ ] Driver bugs (other thread) — ← current: PR #8
-       (https://github.com/cinderblock/ghostcom/pull/8), CI running.
-       Risk: slower destroy may time out port-scaling (64 ports in 30 s).
+         49423634966 (d48ff0b). bd80274 (read loop): green, run 49426085376.
+3. [x] Driver bugs (other thread): merged as d30de87, PR #8
+       (https://github.com/cinderblock/ghostcom/pull/8). Green on blackhole;
+       each new test fails without its fix (run 49428906096).
+4. [ ] Signal tests open COM before waiting (covers the latch). Master CI:
+       watching.
 
 ## Findings / gotchas
 
@@ -47,9 +49,8 @@ the open driver bugs. Production signing (4) is "not ready yet"; release
   data, not the full count (serial.sys waits); the tests loop. Every
   blocking call is wrapped in a 5 s deadline so
   a driver that never completes fails the test instead of hanging CI.
-- The signal tests start the wait 200 ms before opening the COM side,
-  because changes with no pending waiter are lost (ISSUES.md). Once the
-  driver latches them (step 3), that sleep can go.
+- The signal tests open the COM side before any wait is pending, so they
+  also cover the driver latching changes (fixed in #8).
 - PowerShell splits a bare `-test.v` into `-test` and `.v`: quote Go
   test-binary flags in pwsh steps.
 - Python's `open(r"\\.\COM1", "r+b")` gets EACCES on the VM where Rust's
