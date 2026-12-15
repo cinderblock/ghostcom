@@ -161,8 +161,8 @@ func TestCompanionToCOM(t *testing.T) {
 		t.Fatalf("companion write: %v", err)
 	}
 
-	// All-zero COMMTIMEOUTS (a fresh handle's default): ReadFile waits for
-	// the full count, so ReadFull gets the message or never returns.
+	// With a fresh handle's all-zero COMMTIMEOUTS, GhostCOM returns on the
+	// first data rather than the full count (ISSUES.md); ReadFull loops.
 	got := within(t, "COM read", func() ([]byte, error) {
 		buf := make([]byte, len(msg))
 		_, err := io.ReadFull(com, buf)

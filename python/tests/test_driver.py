@@ -40,7 +40,7 @@ class ComFile:
     and write, as node/tests/e2e.test.ts does: no sharing fails on
     GhostCOM devices too (ISSUES.md, "fs.openSync fails with EUNKNOWN").
     The handle is synchronous, with a fresh handle's all-zero
-    COMMTIMEOUTS: ReadFile waits for the full count.
+    COMMTIMEOUTS.
     """
 
     GENERIC_READ = 0x80000000
@@ -87,6 +87,17 @@ class ComFile:
         if h is None or h == wintypes.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error(), f"CreateFileW({path})")
         self._h = h
+
+    def read_exactly(self, size: int) -> bytes:
+        """Read until ``size`` bytes arrive; a single ReadFile can come back
+        short (all-zero COMMTIMEOUTS return on the first data here)."""
+        got = b""
+        while len(got) < size:
+            chunk = self.read(size - len(got))
+            if not chunk:
+                raise AssertionError(f"COM read returned 0 bytes after {len(got)}")
+            got += chunk
+        return got
 
     def read(self, size: int) -> bytes:
         buf = self._ctypes.create_string_buffer(size)
@@ -178,9 +189,10 @@ class DriverTests(unittest.TestCase):
         msg = b"companion->COM from python"
         port.writer().write(msg)
 
-        # All-zero COMMTIMEOUTS (a fresh handle's default): ReadFile waits
-        # for the full count, so this gets the message or never returns.
-        got = within("COM read", lambda: com.read(len(msg)))
+        # With a fresh handle's all-zero COMMTIMEOUTS, GhostCOM returns on
+        # the first data rather than waiting for the full count (ISSUES.md),
+        # so read until the whole message is in.
+        got = within("COM read", lambda: com.read_exactly(len(msg)))
         self.assertEqual(got, msg)
 
     def test_com_to_companion(self) -> None:

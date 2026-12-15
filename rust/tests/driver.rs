@@ -113,8 +113,8 @@ fn companion_to_com() {
     const MSG: &[u8] = b"companion->COM from rust";
     port.writer().unwrap().write_all(MSG).expect("companion write");
 
-    // All-zero COMMTIMEOUTS (a fresh handle's default): ReadFile waits for
-    // the full count, so read_exact gets the message or never returns.
+    // With a fresh handle's all-zero COMMTIMEOUTS, GhostCOM returns on the
+    // first data rather than the full count (ISSUES.md); read_exact loops.
     let got = within("COM read", move || {
         let mut buf = vec![0u8; MSG.len()];
         com.read_exact(&mut buf).map(|_| buf)
