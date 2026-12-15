@@ -99,10 +99,17 @@ pub fn create_port(port_number: u32) -> Result<CreatePortResult> {
     })
 }
 
-/// Destroy a virtual COM port pair.
+/// Destroy a virtual COM port pair, and the device record Windows keeps
+/// for it (its PnP devnode and COM-number claim).
+///
+/// Destroying a port that is already gone succeeds (the driver may have
+/// reaped it when its companion closed), and still removes the record.
 #[napi]
 pub fn destroy_port(companion_index: u32) -> Result<()> {
-    with_control(|handle| Backend::destroy_port(handle, companion_index))
+    with_control(|handle| Backend::destroy_port(handle, companion_index))?;
+    // The companion index is the port number: the driver pairs COM<N>
+    // with GCOM<N> (driver/windows/src/portpair.c).
+    Backend::remove_port_device(companion_index)
 }
 
 /// List all active virtual COM port pairs.

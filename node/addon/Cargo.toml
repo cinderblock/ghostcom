@@ -21,6 +21,7 @@ features = [
   "Win32_Devices_Communication",
   "Win32_Security",
   "Win32_System_Ioctl",
+  "Win32_Devices_DeviceAndDriverInstallation",
 ]
 
 # Linux / macOS backend dependencies go here once implemented. See

@@ -120,7 +120,7 @@ driver destroys it.
 | Method | Description |
 |--------|-------------|
 | `setSignals({ dtr?, rts? })` | Set companion output signals (DTR→DSR+DCD, RTS→CTS) |
-| `destroy(): Promise<void>` | Tear down the port and remove it from the system |
+| `destroy(): Promise<void>` | Tear down the port and remove it from the system, including its Device Manager entry and COM-number reservation |
 
 | Event | Payload | Description |
 |-------|---------|-------------|

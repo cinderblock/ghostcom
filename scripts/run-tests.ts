@@ -49,6 +49,8 @@ const TESTS = [
   "node/tests/control-acl.test.ts",
   // A killed process's unattached ports are reaped.
   "node/tests/process-exit.test.ts",
+  // destroyPort removes the devnode and its ComDB claim.
+  "node/tests/devnode-cleanup.test.ts",
   // Writes larger than the 64 KB ring — the only coverage of the
   // driver's pend/resume path. Every other file writes <=32 KB, which
   // always fits and never pends, which is how a deadlock there went

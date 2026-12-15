@@ -180,6 +180,13 @@ pub trait PortBackend {
     /// Tear down an existing port pair.
     fn destroy_port(control: Self::Handle, companion_index: u32) -> napi::Result<()>;
 
+    /// After a port is destroyed, remove whatever OS device record it
+    /// leaves behind (on Windows, the non-present PnP devnode and its COM
+    /// Name Arbiter claim). Default: nothing to remove.
+    fn remove_port_device(_port_number: u32) -> napi::Result<()> {
+        Ok(())
+    }
+
     /// Enumerate all currently-allocated port pairs.
     fn list_ports(control: Self::Handle) -> napi::Result<Vec<GcomPortInfo>>;
 

@@ -121,7 +121,7 @@
   with the flag. The Rust, Python and Go bindings don't use it yet (entry
   below). Covered by `node/tests/process-exit.test.ts`.
 
-- [ ] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
+- [x] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
   create/destroy round-trip — no crash, no kill, explicit `IOCTL_GCOM_DESTROY_PORT` —
   leaves the child devnode behind as a non-present device, and that devnode keeps the
   port's COM-number reservation in the COM Name Arbiter (`ComDB`). Measured
@@ -156,6 +156,23 @@
   drops the entry, or userspace in each binding's `destroy()` via
   `CM_Uninstall_DevNode`. Kernel-side is preferable: it keeps all four bindings honest
   without each reimplementing it.
+
+  **Fixed** in user mode, because kernel-side isn't possible: no supported
+  kernel API uninstalls a devnode, and the ComDB claim is released by the
+  Ports class installer's `DIF_REMOVE`, which only runs from user mode.
+  `destroyPort` now waits for the child to go non-present, then calls
+  `DiUninstallDevice` (not `CM_Uninstall_DevNode`, which skips the class
+  installer and leaves the claim). Node binding only so far (entry below).
+  Covered by `node/tests/devnode-cleanup.test.ts`.
+
+- [ ] **Rust, Python and Go bindings don't remove devnodes or use owned
+  creates**: the fixes for the two entries above are in the Node binding
+  only. `destroy` in the other three still leaves the devnode and its ComDB
+  claim, and a port they create is not reaped if the process dies before the
+  companion opens. To reproduce: create and destroy a port with the `ghostcom`
+  CLI, then `pnputil /enum-devices /class Ports /disconnected`. Why it
+  matters: the same phantom-devnode and ComDB exhaustion as above, from any
+  binding but Node.
 
 - [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
   doesn't work. Must use `devcon remove` instead. Should document this clearly and

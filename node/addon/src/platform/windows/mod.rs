@@ -5,6 +5,7 @@
 //! wait on the operation's event and a [`StopEvent`] together, so a stop
 //! request can't be missed.
 
+pub mod devnode;
 pub mod error;
 pub mod handle;
 pub mod ioctls;
@@ -183,6 +184,10 @@ impl PortBackend for WindowsBackend {
         }
 
         Ok(())
+    }
+
+    fn remove_port_device(port_number: u32) -> napi::Result<()> {
+        devnode::remove_port_devnode(port_number)
     }
 
     fn list_ports(control: Self::Handle) -> napi::Result<Vec<GcomPortInfo>> {
