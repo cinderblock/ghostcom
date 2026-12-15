@@ -294,13 +294,17 @@
   waits on its overlapped event and a manual-reset stop event together, and
   cancels its own operation on stop (`PortBackend::StopSignal`).
 
-- [ ] **Signal changes with no pending waiter are lost**: `GcomSignalChanged`
+- [x] **Signal changes with no pending waiter are lost**: `GcomSignalChanged`
   (`driver/windows/src/portpair.c`) clears the delivered `ChangedMask` bits even when
   `SignalWaitQueue` had no request to complete. A change that lands between two
   `IOCTL_GCOM_WAIT_SIGNAL_CHANGE` requests (for example while the watcher thread
   is calling back into JS) is never reported. To reproduce: change DTR twice
   quickly from the COM side; the companion can see only one event. Why it
   matters: a missed COM_CLOSE or baud change leaves the companion's view wrong.
+
+  **Fixed**: the changed mask stays latched until a wait delivers it, and a
+  wait that finds it nonzero completes at once. Covered by
+  `node/tests/signal-latch.test.ts`.
 
 ## Write Path
 

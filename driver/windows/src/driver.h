@@ -407,6 +407,11 @@ VOID GcomSignalChanged(
     _In_ ULONG ChangedBits
 );
 
+/* Complete pending signal waiters; caller holds SignalLock. */
+BOOLEAN GcomSignalDeliverLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+);
+
 /* Satisfy pending reads from the ring buffer. */
 VOID GcomDrainRingToReads(
     _In_ PGCOM_RING_BUFFER Ring,
