@@ -14,6 +14,18 @@ pub fn driver_not_found() -> napi::Error {
     )
 }
 
+/// Create a `napi::Error` for a caller that may query the driver but not
+/// create or destroy ports.
+pub fn needs_admin(detail: &str) -> napi::Error {
+    napi::Error::new(
+        Status::GenericFailure,
+        format!(
+            "Creating or destroying GhostCOM ports requires administrator rights \
+             (the control device opened read-only, but not read-write: {detail})."
+        ),
+    )
+}
+
 /// Create a `napi::Error` for an invalid companion index.
 pub fn invalid_companion(index: u32) -> napi::Error {
     napi::Error::new(

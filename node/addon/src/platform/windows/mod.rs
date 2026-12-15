@@ -96,6 +96,12 @@ impl PortBackend for WindowsBackend {
         open_device_sync(CONTROL_DEVICE_PATH).map(SendHandle)
     }
 
+    fn open_control_read() -> napi::Result<Self::Handle> {
+        // The control device grants everyone read; write (create/destroy)
+        // needs Administrators or SYSTEM.
+        open_device_sync_read(CONTROL_DEVICE_PATH).map(SendHandle)
+    }
+
     fn open_companion(companion_index: u32) -> napi::Result<Self::Handle> {
         let path = format!("\\\\.\\GCOM{}", companion_index);
         open_device_overlapped(&path).map(SendHandle)

@@ -18,6 +18,26 @@ static const WCHAR ControlDeviceNameBuf[] = L"\\Device\\GCOMControl";
 static const WCHAR ControlSymLinkBuf[] = L"\\GLOBAL??\\GCOMControl";
 
 /*
+ * Control device ACL: SYSTEM and Administrators get full access; everyone
+ * else gets read only.
+ *
+ * The IOCTL codes carry the split: CREATE_PORT and DESTROY_PORT require
+ * FILE_WRITE_ACCESS, LIST_PORTS and GET_VERSION FILE_READ_ACCESS, and the
+ * I/O manager checks those against the handle's granted access. So making
+ * or destroying a port takes an elevated caller, while listing ports and
+ * probing for the driver keep working for everyone.
+ *
+ * Was SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R, which let any user
+ * create and destroy ports (ISSUES.md, Security).
+ */
+static const WCHAR ControlSddlBuf[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)";
+static const UNICODE_STRING ControlSddl = {
+    sizeof(ControlSddlBuf) - sizeof(WCHAR),
+    sizeof(ControlSddlBuf),
+    (PWCH)ControlSddlBuf,
+};
+
+/*
  * Module-level pointer to the FDO device context.
  * Set during GcomControlDeviceCreate and used by the IOCTL dispatch
  * to find the port table. This avoids fragile parent-object traversal.
@@ -56,7 +76,7 @@ GcomControlDeviceCreate(
      */
     controlInit = WdfControlDeviceInitAllocate(
         WdfDeviceGetDriver(ParentDevice),
-        &SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R  /* Admins RWX, users RW */
+        &ControlSddl  /* SYSTEM + Admins all, everyone read */
     );
     if (!controlInit) {
         return STATUS_INSUFFICIENT_RESOURCES;

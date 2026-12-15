@@ -96,7 +96,8 @@ bun run build             # equivalent to build:addon && build:ts
 
 ### `createPort(options?): Promise<VirtualPort>`
 
-Create a new virtual COM port.
+Create a new virtual COM port. Creating and destroying ports needs
+Administrator rights; listing ports and reading the driver version don't.
 
 | Option | Type | Description |
 |--------|------|-------------|

@@ -323,7 +323,17 @@
 
 ## Security
 
-- [ ] **Control device allows all users to create/destroy ports**: The SDDL
+- [x] **Control device allows all users to create/destroy ports**: The SDDL
   `WORLD_RW` on the control device lets any non-admin user create and destroy
   virtual COM ports. Consider whether create/destroy should require elevation while
   read-only queries (list, version) remain open to all users.
+
+  **Fixed**: the control device is now `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)`.
+  Create and destroy need Administrators or SYSTEM; list and version stay
+  open to everyone. Covered by `node/tests/control-acl.test.ts`.
+
+- [ ] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
+  `SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`, so any user can open a free
+  companion and attach to a port an administrator created. To reproduce:
+  create a port elevated, then open `\\.\GCOM<N>` from a non-admin shell.
+  Why it matters: a non-admin can take over the device side of a port.

@@ -123,6 +123,13 @@ pub trait PortBackend {
     /// Used for `create_port`, `destroy_port`, `list_ports`, `get_version`.
     fn open_control() -> napi::Result<Self::Handle>;
 
+    /// Open the control device for queries only (`list_ports`,
+    /// `get_version`). Where the control device is access-controlled,
+    /// this works for callers that may not create or destroy ports.
+    fn open_control_read() -> napi::Result<Self::Handle> {
+        Self::open_control()
+    }
+
     /// Open a per-port companion device.
     ///
     /// The companion index is the value returned in
