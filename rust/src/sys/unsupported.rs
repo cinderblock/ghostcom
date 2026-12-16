@@ -8,6 +8,12 @@
 
 use crate::error::{Error, Result};
 
+/// Remove the OS device record a destroyed port leaves behind. Nothing to
+/// remove where there is no driver.
+pub fn remove_port_device(_port_number: u32) -> Result<()> {
+    Ok(())
+}
+
 /// A device handle. On unsupported platforms this can never be
 /// constructed successfully.
 #[derive(Debug)]

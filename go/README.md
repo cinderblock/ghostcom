@@ -34,7 +34,8 @@ go get github.com/cinderblock/ghostcom/go
 ## Pure Go, no cgo, no dependencies
 
 `go.mod` has no `require` block. Everything the binding needs is
-`syscall` plus four kernel32 entry points resolved with `LazyDLL`, so
+`syscall` plus a few kernel32, setupapi, cfgmgr32 and newdev entry points
+resolved with `LazyDLL`, so
 there is no cgo toolchain to arrange and nothing to vendor. It
 cross-compiles to every target — verified for `linux/amd64`,
 `darwin/arm64` and `windows/arm64` — and ARM64 comes free.
@@ -86,6 +87,24 @@ as DSR + DCD on the COM side, RTS as CTS):
 port.SetSignals(true, true)
 ```
 
+## Port lifetime
+
+A port made with `CreatePort` lasts no longer than the process that made
+it: it is created on a control handle the binding keeps open for the
+process's lifetime, with the driver's owned-by-handle flag. It goes away
+when you call `DestroyPort`, when its companion closes after being opened,
+or when the process exits or is killed, whichever comes first, so a crash
+cannot leak it. `CreatePersistentPort` makes one that outlives the process
+instead (what `ghostcom create` uses); it stays until destroyed or until a
+companion that opened it closes.
+
+`DestroyPort` also removes the device record Windows keeps for the port
+(its non-present PnP devnode and its COM Name Arbiter claim), so destroyed
+ports don't pile up as phantom devices or exhaust COM numbers. Creating
+and destroying ports, and opening a port's companion (`OpenPort`,
+`--attach`), need Administrator rights; listing ports doesn't. Any user
+can open the COM side.
+
 ## Command line
 
 ```bash
@@ -136,10 +155,7 @@ to the Rust and Python CLIs.
   `encoding.BinaryMarshaler`/`BinaryUnmarshaler`; use those.
 - The driver releases a port when its companion handle closes, so a port
   does not outlive the process holding it — including one reached with
-  `--attach`.
-- Creating and destroying ports, and opening a port's companion
-  (`OpenPort`, `--attach`), need Administrator rights; listing ports
-  doesn't. Any user can open the COM side.
+  `--attach`. See [Port lifetime](#port-lifetime) for one never opened.
 - The driver's `changed_mask` is approximate: one `SetCommState` from the
   COM side produces several notifications, and a parity change can arrive
   flagged `baud`. The snapshot in each record is the reliable part.

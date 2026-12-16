@@ -170,7 +170,7 @@ jobs:
         shell: pwsh -NoProfile -NonInteractive -Command "& '{0}'"
         timeout-minutes: 5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
         with:
           python-version: "3.x"

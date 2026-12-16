@@ -183,7 +183,8 @@ func cmdCreate(args []string) int {
 	}
 	defer control.Close()
 
-	created, err := control.CreatePort(uint32(*number))
+	// Persistent: the port must outlive this command.
+	created, err := control.CreatePersistentPort(uint32(*number))
 	if err != nil {
 		return fail(err)
 	}

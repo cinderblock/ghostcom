@@ -28,6 +28,24 @@ longer trails the Node binding.
 **If you need a full GhostCOM integration right now, use the Node.js
 package** — see [`node`](../node/) in the repository.
 
+## Port lifetime
+
+A port made with `Control::create_port` lasts no longer than the process that made
+it: it is created on a control handle the binding keeps open for the
+process's lifetime, with the driver's owned-by-handle flag. It goes away
+when you call `Control::destroy_port`, when its companion closes after being opened,
+or when the process exits or is killed, whichever comes first, so a crash
+cannot leak it. `Control::create_persistent_port` makes one that outlives the process
+instead (what `ghostcom create` uses); it stays until destroyed or until a
+companion that opened it closes.
+
+`Control::destroy_port` also removes the device record Windows keeps for the port
+(its non-present PnP devnode and its COM Name Arbiter claim), so destroyed
+ports don't pile up as phantom devices or exhaust COM numbers. Creating
+and destroying ports, and opening a port's companion (`Port::open`,
+`--attach`), need Administrator rights; listing ports doesn't. Any user
+can open the COM side.
+
 ## CLI
 
 A small binary for trying GhostCOM by hand. It sits behind the `cli`
@@ -87,10 +105,6 @@ producer | ghostcom --number 53         # feed the app
 > The driver releases a port when its companion handle closes, so a
 > port does **not** outlive the `ghostcom` process — including one you
 > reached with `--attach`. That is driver behaviour, not a CLI choice.
-
-> Creating and destroying ports, and opening a port's companion (`Port::open`,
-> `--attach`), need Administrator rights; listing ports doesn't. Any
-> user can open the COM side.
 
 ### Watching signals
 

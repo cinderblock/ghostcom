@@ -191,7 +191,8 @@ fn cmd_list() -> Result<(), Error> {
 
 fn cmd_create(number: u32) -> Result<(), Error> {
     let control = Control::open()?;
-    let created = control.create_port(number)?;
+    // Persistent: the port must outlive this command.
+    let created = control.create_persistent_port(number)?;
     println!(
         "Created COM{} (companion index {})",
         created.port_number, created.companion_index
