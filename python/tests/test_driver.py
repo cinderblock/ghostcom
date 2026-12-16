@@ -14,11 +14,15 @@ ever runs in the CI VM.
 The scenario matches ``rust/tests/driver.rs`` and ``go/driver_test.go``;
 keep the three in step. The devnode-cleanup and process-exit cases mirror
 ``node/tests/devnode-cleanup.test.ts`` and ``node/tests/process-exit.test.ts``.
+The COM side is opened with plain ``open()``, and
+``test_com_is_a_character_device`` is Python-only: it covers how the C
+runtime behind ``open()`` types the handle.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -34,91 +38,16 @@ TIMEOUT = 5.0
 ENABLED = os.environ.get("GHOSTCOM_DRIVER_TESTS") == "1"
 
 
-class ComFile:
-    """The COM side, opened with CreateFileW as serial libraries do.
-
-    Not Python's ``open()``: on the CI VM it fails with EACCES on
-    ``\\\\.\\COM<N>`` even where Rust's file API succeeds (see ISSUES.md,
-    "Python's open() on a GhostCOM port fails with EACCES"). Shares read
-    and write, as node/tests/e2e.test.ts does: no sharing fails on
-    GhostCOM devices too (ISSUES.md, "fs.openSync fails with EUNKNOWN").
-    The handle is synchronous, with a fresh handle's all-zero
-    COMMTIMEOUTS.
-    """
-
-    GENERIC_READ = 0x80000000
-    GENERIC_WRITE = 0x40000000
-    FILE_SHARE_READ_WRITE = 0x3
-    OPEN_EXISTING = 3
-
-    def __init__(self, port_number: int) -> None:
-        import ctypes
-        from ctypes import wintypes
-
-        self._ctypes = ctypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.argtypes = [
-            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-        ]
-        k32.CreateFileW.restype = wintypes.HANDLE
-        k32.ReadFile.argtypes = [
-            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
-        ]
-        k32.ReadFile.restype = wintypes.BOOL
-        k32.WriteFile.argtypes = [
-            wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
-        ]
-        k32.WriteFile.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        k32.CloseHandle.restype = wintypes.BOOL
-        self._k32 = k32
-        self._dword = wintypes.DWORD
-
-        path = rf"\\.\COM{port_number}"
-        h = k32.CreateFileW(
-            path,
-            self.GENERIC_READ | self.GENERIC_WRITE,
-            self.FILE_SHARE_READ_WRITE,
-            None,
-            self.OPEN_EXISTING,
-            0,
-            None,
-        )
-        if h is None or h == wintypes.HANDLE(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error(), f"CreateFileW({path})")
-        self._h = h
-
-    def read_exactly(self, size: int) -> bytes:
-        """Read until ``size`` bytes arrive; a single ReadFile can come back
-        short (all-zero COMMTIMEOUTS return on the first data here)."""
-        got = b""
-        while len(got) < size:
-            chunk = self.read(size - len(got))
-            if not chunk:
-                raise AssertionError(f"COM read returned 0 bytes after {len(got)}")
-            got += chunk
-        return got
-
-    def read(self, size: int) -> bytes:
-        buf = self._ctypes.create_string_buffer(size)
-        got = self._dword(0)
-        if not self._k32.ReadFile(self._h, buf, size, self._ctypes.byref(got), None):
-            raise self._ctypes.WinError(self._ctypes.get_last_error(), "ReadFile(COM)")
-        return buf.raw[: got.value]
-
-    def write(self, data: bytes) -> int:
-        done = self._dword(0)
-        if not self._k32.WriteFile(self._h, data, len(data), self._ctypes.byref(done), None):
-            raise self._ctypes.WinError(self._ctypes.get_last_error(), "WriteFile(COM)")
-        return done.value
-
-    def close(self) -> None:
-        if self._h is not None:
-            self._k32.CloseHandle(self._h)
-            self._h = None
+def read_exactly(com, size: int) -> bytes:
+    """Read until ``size`` bytes arrive; a single read can come back short
+    (with all-zero COMMTIMEOUTS GhostCOM returns on the first data)."""
+    got = b""
+    while len(got) < size:
+        chunk = com.read(size - len(got))
+        if not chunk:
+            raise AssertionError(f"COM read returned 0 bytes after {len(got)}")
+        got += chunk
+    return got
 
 
 def within(what: str, fn, timeout: float = TIMEOUT):
@@ -164,11 +93,24 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(port.close)
         return port
 
-    def open_com(self, info) -> ComFile:
-        """Open ``\\\\.\\COM<N>`` the way a serial application would."""
-        com = ComFile(info.port_number)
+    def open_com(self, info):
+        """Open ``\\\\.\\COM<N>`` with plain ``open()``, as a Python script
+        talking to a serial port would. Unbuffered, so each read and write
+        is one ReadFile/WriteFile; the handle has a fresh port's all-zero
+        COMMTIMEOUTS."""
+        com = open(rf"\\.\COM{info.port_number}", "r+b", buffering=0)
         self.addCleanup(com.close)
         return com
+
+    def test_com_is_a_character_device(self) -> None:
+        # The C runtime behind open() rejects a handle whose GetFileType()
+        # is FILE_TYPE_UNKNOWN with EACCES; serial.sys ports, and GhostCOM
+        # ones, are FILE_TYPE_CHAR (ISSUES.md, "Python's open() on a
+        # GhostCOM port fails with EACCES").
+        info = self.create_port()
+        self.open_companion(info)
+        com = self.open_com(info)
+        self.assertTrue(stat.S_ISCHR(os.fstat(com.fileno()).st_mode))
 
     def test_protocol_matches(self) -> None:
         v = self.control.check_protocol()
@@ -195,7 +137,7 @@ class DriverTests(unittest.TestCase):
         # With a fresh handle's all-zero COMMTIMEOUTS, GhostCOM returns on
         # the first data rather than waiting for the full count (ISSUES.md),
         # so read until the whole message is in.
-        got = within("COM read", lambda: com.read_exactly(len(msg)))
+        got = within("COM read", lambda: read_exactly(com, len(msg)))
         self.assertEqual(got, msg)
 
     def test_com_to_companion(self) -> None:

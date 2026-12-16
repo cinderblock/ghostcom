@@ -80,7 +80,9 @@ companion that opened it closes.
 `destroy_port` also removes the device record Windows keeps for the port
 (its non-present PnP devnode and its COM Name Arbiter claim), so destroyed
 ports don't pile up as phantom devices or exhaust COM numbers. Creating
-and destroying ports needs Administrator rights.
+and destroying ports, and opening a port's companion (`Port.open`,
+`--attach`), need Administrator rights; listing ports doesn't. Any user
+can open the COM side, with plain `open()` too.
 
 ## Command line
 

@@ -22,6 +22,27 @@
     KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL, "ghostcom [COMP]: " msg "\n", ##__VA_ARGS__))
 
 
+/*
+ * Companion device ACL: SYSTEM and Administrators only.
+ *
+ * Whoever holds the companion handle is the device end of the port: it
+ * sees everything the COM side writes and answers as the device. Only an
+ * administrator can create a port (control.c), so only an administrator
+ * needs to open its companion. Everyone else gets no access; the COM side
+ * (\\.\COM<N>, comport.c) stays open to all users, as a serial port is.
+ *
+ * Was SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R, which let any user open
+ * a free companion and take over a port an administrator created
+ * (ISSUES.md, Security).
+ */
+static const WCHAR CompanionSddlBuf[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)";
+static const UNICODE_STRING CompanionSddl = {
+    sizeof(CompanionSddlBuf) - sizeof(WCHAR),
+    sizeof(CompanionSddlBuf),
+    (PWCH)CompanionSddlBuf,
+};
+
+
 /* ── File create / close callbacks ────────────────────────────── */
 
 VOID
@@ -155,7 +176,7 @@ GcomCompanionCreate(
 
     deviceInit = WdfControlDeviceInitAllocate(
         Driver,
-        &SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R  /* Admins RWX, users RW */
+        &CompanionSddl  /* SYSTEM + Admins only */
     );
     if (!deviceInit) {
         return STATUS_INSUFFICIENT_RESOURCES;

@@ -286,7 +286,7 @@
   direct FFI call works. The `serialport` library also uses sharing flags and opens
   successfully.
 
-- [ ] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
+- [x] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
   blackhole CI VM, `open(r"\\.\COM1", "r+b", buffering=0)` on a freshly
   created port raised `PermissionError: [Errno 13] Permission denied`
   (Python 3.15.3, CI run 49421205376, `python/tests/test_driver.py`), while
@@ -295,6 +295,14 @@
   the VM. Matters because plain `open()` is how many Python scripts talk to
   a serial device; the binding test now opens the COM side with
   `CreateFileW` instead.
+
+  **Fixed**: the COM device was `FILE_DEVICE_UNKNOWN` (WDF's default), so
+  `GetFileType()` returned `FILE_TYPE_UNKNOWN`, which the C runtime's
+  `_wopen()` turns into `EACCES` (UCRT `lowio/open.cpp`). Rust's file API
+  never asks. It is now `FILE_DEVICE_SERIAL_PORT`, as serial.sys declares
+  its ports, so the handle is `FILE_TYPE_CHAR`. `python/tests/test_driver.py`
+  opens the COM side with plain `open()` again, and
+  `test_com_is_a_character_device` checks the type.
 
 - [ ] **`bun run build:driver` fails at the test-signing step**: the driver
   compiles, then signing dies with:
@@ -383,8 +391,13 @@
   Create and destroy need Administrators or SYSTEM; list and version stay
   open to everyone. Covered by `node/tests/control-acl.test.ts`.
 
-- [ ] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
+- [x] **Companion devices are still world read-write**: `\\.\GCOM<N>` keeps
   `SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`, so any user can open a free
   companion and attach to a port an administrator created. To reproduce:
   create a port elevated, then open `\\.\GCOM<N>` from a non-admin shell.
   Why it matters: a non-admin can take over the device side of a port.
+
+  **Fixed**: companion devices are now `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, with
+  no access for anyone else (zero-access and sub-path opens included). The
+  COM side keeps its ACL, so any user can still open `\\.\COM<N>`.
+  Covered by `node/tests/companion-acl.test.ts`.

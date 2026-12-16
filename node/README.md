@@ -96,8 +96,9 @@ bun run build             # equivalent to build:addon && build:ts
 
 ### `createPort(options?): Promise<VirtualPort>`
 
-Create a new virtual COM port. Creating and destroying ports needs
-Administrator rights; listing ports and reading the driver version don't.
+Create a new virtual COM port. Creating and destroying ports, and opening
+a port's companion side, need Administrator rights; listing ports and
+reading the driver version don't. Any user can open the COM side.
 
 If the process exits without destroying the port (killed, crashed), the
 driver destroys it.
