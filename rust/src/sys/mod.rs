@@ -14,12 +14,12 @@
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use self::windows::{Device, Overlapped};
+pub use self::windows::{remove_port_device, Device, Overlapped};
 
 #[cfg(not(target_os = "windows"))]
 mod unsupported;
 #[cfg(not(target_os = "windows"))]
-pub use self::unsupported::{Device, Overlapped};
+pub use self::unsupported::{remove_port_device, Device, Overlapped};
 
 /// Human-readable name of the active backend, for diagnostics.
 pub const BACKEND: &str = if cfg!(target_os = "windows") {

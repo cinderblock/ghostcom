@@ -22,6 +22,9 @@ use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResul
 
 use crate::error::{Error, Result};
 
+mod devnode;
+pub use self::devnode::remove_port_device;
+
 /// Path to the driver's control device.
 const CONTROL_DEVICE_PATH: &str = r"\\.\GCOMControl";
 
@@ -33,7 +36,7 @@ const CONTROL_DEVICE_PATH: &str = r"\\.\GCOMControl";
 /// unhelpful signed HRESULT ("os error -2147023728") where the reader
 /// expects a Win32 code (1168). `HRESULT_FROM_WIN32` sets the high word
 /// to 0x8007, so undo that when it is present.
-fn os_error(e: &windows::core::Error) -> std::io::Error {
+pub(crate) fn os_error(e: &windows::core::Error) -> std::io::Error {
     let hr = e.code().0 as u32;
     let code = if (hr & 0xFFFF_0000) == 0x8007_0000 {
         (hr & 0xFFFF) as i32
