@@ -128,7 +128,8 @@ def cmd_list(_args) -> int:
 
 def cmd_create(args) -> int:
     with Control.open() as control:
-        info = control.create_port(args.number)
+        # Persistent: the port must outlive this command.
+        info = control.create_persistent_port(args.number)
     print(f"Created COM{info.port_number} (companion index {info.companion_index})")
     print(f"Destroy it with:  ghostcom destroy {info.companion_index}")
     return EXIT_OK

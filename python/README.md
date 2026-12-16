@@ -66,6 +66,22 @@ up as DSR + DCD on the COM side, RTS as CTS):
 port.set_signals(dtr=True, rts=True)
 ```
 
+## Port lifetime
+
+A port made with `create_port` lasts no longer than the process that made
+it: it is created on a control handle the binding keeps open for the
+process's lifetime, with the driver's owned-by-handle flag. It goes away
+when you call `destroy_port`, when its companion closes after being opened,
+or when the process exits or is killed, whichever comes first, so a crash
+cannot leak it. `create_persistent_port` makes one that outlives the process
+instead (what `ghostcom create` uses); it stays until destroyed or until a
+companion that opened it closes.
+
+`destroy_port` also removes the device record Windows keeps for the port
+(its non-present PnP devnode and its COM Name Arbiter claim), so destroyed
+ports don't pile up as phantom devices or exhaust COM numbers. Creating
+and destroying ports needs Administrator rights.
+
 ## Command line
 
 The package installs a `ghostcom` script, and also runs as
@@ -127,7 +143,7 @@ to the Rust CLI's framing.
 - The driver releases a port when its companion handle closes, so a
   port does **not** outlive the process holding it — including one
   reached with `--attach`. That is driver behaviour, not a binding
-  choice.
+  choice. See [Port lifetime](#port-lifetime) for one never opened.
 - The driver's `changed_mask` is approximate: one `SetCommState` from
   the COM side produces several notifications, and a parity change can
   arrive flagged `baud`. The full snapshot in each record is the

@@ -28,6 +28,7 @@ import sys
 
 from ._win import (
     DRIVER_NOT_INSTALLED_HELP,
+    DeviceRecordError,
     DriverNotInstalled,
     GhostComError,
     UnsupportedPlatform,
@@ -56,6 +57,7 @@ __all__ = [
     "GcomSignalState",
     "GcomVersionInfo",
     "DRIVER_NOT_INSTALLED_HELP",
+    "DeviceRecordError",
     "DriverNotInstalled",
     "GhostComError",
     "MAX_PORTS",

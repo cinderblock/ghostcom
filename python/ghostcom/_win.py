@@ -25,6 +25,7 @@ from typing import Optional
 __all__ = [
     "DRIVER_NOT_INSTALLED_HELP",
     "Device",
+    "DeviceRecordError",
     "DriverNotInstalled",
     "GhostComError",
     "UnsupportedPlatform",
@@ -66,6 +67,12 @@ class DriverNotInstalled(GhostComError):
 
     def __init__(self) -> None:
         super().__init__(DRIVER_NOT_INSTALLED_HELP)
+
+
+class DeviceRecordError(GhostComError):
+    """A port was destroyed, but removing the device record Windows keeps
+    for it (its non-present PnP devnode and COM Name Arbiter claim)
+    failed. Needs administrator rights."""
 
 
 class UnsupportedPlatform(GhostComError):
