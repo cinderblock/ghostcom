@@ -2602,3 +2602,54 @@ confirms the old "requires driver rebuild" entry was already in effect.
 - Do not make owned-by-handle the default create: every binding opens the
   control device per call, so the port would die before its companion
   opens, and `ghostcom create` relies on ports outliving the command.
+
+
+## 2026-12-15 — Companion ACL, and Python open() EACCES on COM ports
+
+Branch `fix/companion-acl`, PR #9, plan `plans/hardening-followups.md`
+(step 2). Nothing was installed, loaded or rebooted on the dev host: the
+driver was only compiled there (`scripts/build-driver.ps1 -NoSign`), and
+every test ran in the blackhole CI VM.
+
+### What changed
+
+- **Companion ACL** (`companion.c`): `\\.\GCOM<N>` was
+  `SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RW_RES_R`; it is now
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, no access for anyone else. The COM side
+  keeps its world-RW ACL. `node/tests/companion-acl.test.ts` opens the
+  companion as a simulated non-admin (restricted token, shared with
+  control-acl via `node/tests/non-admin.ts`) with RW, read, zero access
+  and a sub-path, and checks the port is still there and unattached.
+- **Python `open()` EACCES** (`comport.c`): root cause was the device
+  type, not access or share mode. WDF defaults a device to
+  `FILE_DEVICE_UNKNOWN`; `GetFileType()` maps that to `FILE_TYPE_UNKNOWN`
+  (it queries FileFsDeviceInformation, which the I/O manager answers from
+  the device object without an IRP). The UCRT's `_wopen()` calls
+  `GetFileType()` right after `CreateFileW` and turns `FILE_TYPE_UNKNOWN`
+  with no error into `EACCES` (`ucrt/lowio/open.cpp`, "This function is
+  not designed to handle unknown types of files"). Rust's `OpenOptions`
+  never calls `GetFileType()`, so it worked. COM devices are now
+  `FILE_DEVICE_SERIAL_PORT`, as serial.sys's are → `FILE_TYPE_CHAR`.
+  `python/tests/test_driver.py` opens COM with plain
+  `open(r"\\.\COM<N>", "r+b", buffering=0)` and asserts `S_ISCHR`.
+
+### Result
+
+PR #9, head `2b91e97`, CI run 49678208366: all 12 checks green. In the
+blackhole VM every suite file passed, companion-acl 3/3 and control-acl
+3/3 included; Python 7/7 with plain `open()`; Rust and Go passed; the
+sweep found nothing leaked.
+
+Before-fix proof, run 49678167847: master's driver with only the new
+tests (temporary branch `verify/companion-acl-before`, since deleted).
+companion-acl failed 1/3 (the non-admin RW open of `\\.\GCOM<N>`
+succeeded: expected 5, got 0); Python failed 4/7, every test that opens
+the COM side, with `PermissionError: [Errno 13] Permission denied:
+'\\\\.\\COM1'`. The COM-side and elevated-companion cases passed before,
+as they should.
+
+### Do not
+
+- Do not look for an access-mask or share-mode cause when only CRT-based
+  opens (`_wopen`, `open()`, `_open_osfhandle`) fail on a device: check
+  `GetFileType()` first.
