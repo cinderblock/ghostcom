@@ -182,7 +182,8 @@ bun run test
 ```
 
 `bun run test` covers the Node binding. The Rust, Python and Go bindings
-each have a driver-backed test of the same scenario
+each have driver-backed tests of the same scenarios, including devnode
+cleanup and port reaping on process exit
 ([`rust/tests/driver.rs`](rust/tests/driver.rs),
 [`python/tests/test_driver.py`](python/tests/test_driver.py),
 [`go/driver_test.go`](go/driver_test.go)); they are opt-in (`cargo test

@@ -3,6 +3,19 @@
 Management operations that are not tied to a single port: querying the
 driver, listing ports, and creating or destroying them.
 
+Port lifetime: :meth:`Control.create_port` creates every port on one
+control handle that lives as long as this process, with
+``GCOM_CREATE_FLAG_OWNED_BY_HANDLE``. Until the port's companion is
+opened that handle owns it, so if the process dies in between (killed,
+crashed) the OS closes the handle and the driver destroys the port. Once
+a companion is open its handle owns the port instead, and closing it
+destroys the port. Use :meth:`Control.create_persistent_port` for a port
+that must outlive this process, as ``ghostcom create`` does.
+
+:meth:`Control.destroy_port` also removes the device record Windows keeps
+for the port (its PnP devnode and COM-number claim), so destroyed ports
+don't pile up as phantom devices.
+
     >>> from ghostcom import Control
     >>> with Control.open() as control:              # doctest: +SKIP
     ...     v = control.version()
@@ -14,11 +27,15 @@ driver, listing ports, and creating or destroying them.
 from __future__ import annotations
 
 import ctypes
+import threading
 from dataclasses import dataclass
+from typing import Optional
 
 from . import _ioctl
+from ._devnode import remove_port_device
 from ._win import Device, GhostComError
 from ._wire import (
+    GCOM_CREATE_FLAG_OWNED_BY_HANDLE,
     GCOM_PROTOCOL_VERSION_MAJOR,
     MAX_PORTS,
     GcomCreatePortRequest,
@@ -44,6 +61,38 @@ class PortInfo:
 
 def _as_bytes(struct) -> bytes:
     return bytes(memoryview(struct).cast("B"))
+
+
+# The process-lifetime control handle that owns ports until their
+# companion opens (see the module docs). Opened on first use and never
+# closed by this module: process exit closes it, which is the point.
+_owner: Optional[Device] = None
+_owner_lock = threading.Lock()
+
+
+def _owner_device() -> Device:
+    global _owner
+    with _owner_lock:
+        if _owner is None:
+            _owner = Device.open_control()
+        return _owner
+
+
+def _create(device: Device, port_number: int, flags: int) -> PortInfo:
+    request = GcomCreatePortRequest(port_number=port_number, flags=flags)
+    size = ctypes.sizeof(GcomCreatePortResponse)
+    raw = device.ioctl(_ioctl.IOCTL_GCOM_CREATE_PORT, _as_bytes(request), size)
+    if len(raw) < size:
+        raise GhostComError(
+            0, f"short create-port response: {len(raw)} bytes, expected {size}"
+        )
+    response = GcomCreatePortResponse.from_buffer_copy(raw)
+    return PortInfo(
+        port_number=response.port_number,
+        companion_index=response.companion_index,
+        com_side_open=False,
+        companion_side_open=False,
+    )
 
 
 class Control:
@@ -128,36 +177,44 @@ class Control:
         return ports
 
     def create_port(self, port_number: int = 0) -> PortInfo:
-        """Create a virtual COM port.
+        """Create a virtual COM port that lives no longer than this process.
 
         ``port_number`` of 0 asks the driver to auto-assign the lowest
         free number.
+
+        The port is owned by a control handle this process holds open for
+        its whole lifetime (not by this ``Control``), so it survives
+        closing this one. It is destroyed by :meth:`destroy_port`, by
+        closing its companion once one has been opened, or by this process
+        exiting or being killed, whichever comes first.
         """
-        request = GcomCreatePortRequest(port_number=port_number)
-        size = ctypes.sizeof(GcomCreatePortResponse)
-        raw = self._device.ioctl(
-            _ioctl.IOCTL_GCOM_CREATE_PORT, _as_bytes(request), size
-        )
-        if len(raw) < size:
-            raise GhostComError(
-                0, f"short create-port response: {len(raw)} bytes, expected {size}"
-            )
-        response = GcomCreatePortResponse.from_buffer_copy(raw)
-        return PortInfo(
-            port_number=response.port_number,
-            companion_index=response.companion_index,
-            com_side_open=False,
-            companion_side_open=False,
-        )
+        return _create(_owner_device(), port_number, GCOM_CREATE_FLAG_OWNED_BY_HANDLE)
+
+    def create_persistent_port(self, port_number: int = 0) -> PortInfo:
+        """Create a virtual COM port that outlives this process.
+
+        It stays until :meth:`destroy_port` is called (from any process)
+        or a companion that opened it closes. This is what
+        ``ghostcom create`` uses; prefer :meth:`create_port` otherwise, so
+        a crash cannot leak the port.
+        """
+        return _create(self._device, port_number, 0)
 
     def destroy_port(self, companion_index: int) -> None:
-        """Destroy a virtual COM port by its companion index.
+        """Destroy a virtual COM port by its companion index, and the device
+        record Windows keeps for it (its PnP devnode and COM-number claim).
 
-        Newer drivers treat this as idempotent and succeed for an index
-        that is already gone; older ones report "element not found".
+        Destroying a port that is already gone succeeds (the driver may
+        have reaped it when its companion closed), and still removes the
+        record. Removing the record needs administrator rights, as
+        destroying does; if only that part fails this raises
+        :class:`~ghostcom.DeviceRecordError`.
         """
         request = GcomDestroyPortRequest(companion_index=companion_index)
         self._device.ioctl(_ioctl.IOCTL_GCOM_DESTROY_PORT, _as_bytes(request), 0)
+        # The companion index is the port number: the driver pairs COM<N>
+        # with GCOM<N> (driver/windows/src/portpair.c).
+        remove_port_device(companion_index)
 
     def close(self) -> None:
         """Close the control device."""

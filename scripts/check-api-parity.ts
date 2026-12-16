@@ -44,6 +44,7 @@ const API: ReadonlyArray<{ op: string; rust: string; python: string; go: string 
   { op: "check protocol",      rust: "check_protocol",      python: "check_protocol",      go: "CheckProtocol" },
   { op: "list ports",          rust: "list_ports",          python: "list_ports",          go: "ListPorts" },
   { op: "create port",         rust: "create_port",         python: "create_port",         go: "CreatePort" },
+  { op: "create persistent",   rust: "create_persistent_port", python: "create_persistent_port", go: "CreatePersistentPort" },
   { op: "destroy port",        rust: "destroy_port",        python: "destroy_port",        go: "DestroyPort" },
   // Companion device
   { op: "open port",           rust: "open",                python: "open",                go: "OpenPort" },

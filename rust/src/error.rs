@@ -63,6 +63,18 @@ pub enum Error {
         expected: u16,
     },
 
+    /// The port was destroyed, but removing the device record Windows
+    /// keeps for it (its non-present PnP devnode and COM Name Arbiter
+    /// claim) failed. Needs administrator rights.
+    DeviceRecord {
+        /// The destroyed port's COM number.
+        port_number: u32,
+        /// The setup call that failed, for the message.
+        step: String,
+        /// Underlying OS error.
+        source: std::io::Error,
+    },
+
     /// An underlying OS call failed.
     Io(std::io::Error),
 }
@@ -93,6 +105,15 @@ impl fmt::Display for Error {
                 f,
                 "GhostCOM protocol mismatch: driver speaks v{driver}, this crate expects v{expected}"
             ),
+            Self::DeviceRecord {
+                port_number,
+                step,
+                source,
+            } => write!(
+                f,
+                "COM{port_number} was destroyed, but removing its device record failed \
+                 ({step}; needs administrator): {source}"
+            ),
             Self::Io(e) => write!(f, "GhostCOM I/O error: {e}"),
         }
     }
@@ -101,9 +122,10 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) | Self::DeviceOpen { source: e, .. } | Self::Ioctl { source: e, .. } => {
-                Some(e)
-            }
+            Self::Io(e)
+            | Self::DeviceOpen { source: e, .. }
+            | Self::Ioctl { source: e, .. }
+            | Self::DeviceRecord { source: e, .. } => Some(e),
             _ => None,
         }
     }
