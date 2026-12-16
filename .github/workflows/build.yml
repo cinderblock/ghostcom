@@ -129,7 +129,7 @@ jobs:
           }
 
       - name: Cache cargo registry + addon target dir
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -202,7 +202,7 @@ jobs:
           components: clippy
 
       - name: Cache cargo registry + crate target dir
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -287,12 +287,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go/go.mod
           cache: false
@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           # Lowest version the package claims to support, so a syntax or
           # typing feature newer than requires-python fails here rather
@@ -374,7 +374,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go/go.mod
           # No cache-dependency-path: the module has no dependencies, so
@@ -502,7 +502,7 @@ jobs:
       # Puts MSBuild on PATH. build-driver.ps1 also finds it via
       # vswhere, but this is cheap insurance.
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
       # The vcxproj pins WindowsTargetPlatformVersion and
       # KmdfIncludeVersion=1.33. windows-latest ships older SDK/WDK

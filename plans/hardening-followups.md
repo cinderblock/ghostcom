@@ -13,7 +13,7 @@ security entry. Verified on blackhole CI, never on the host.
   without the fix, green on blackhole before merge.
 
 ## Steps
-1. [ ] Dependabot #5 (cargo) and #6 (github-actions): rebase onto master
+1. [x] Dependabot #5 (cargo) and #6 (github-actions): rebase onto master
    (they predate the ARM64 link fix), merge when green. Main thread.
 2. [ ] Driver PR: companion devices limited to Administrators and SYSTEM,
    and find why Python's `open()` gets EACCES on a COM port (ISSUES.md,
@@ -24,7 +24,16 @@ security entry. Verified on blackhole CI, never on the host.
 4. [ ] Master green on blackhole after all merges; ISSUES.md entries closed.
 
 ## Findings
-- #5 fails Build / Addon (x64, arm64) and Driver (ARM64); #6 fails Driver
+- #5 merged as `b650a12` after rebase, all 12 checks green including
+  driver tests on blackhole. It bumps the `windows` crate 0.62 -> 0.101;
+  the bindings thread (PR #10) was told to merge master and port to it.
+- #6 merged as `0a0124b`, all checks green (cache v6, setup-python v7,
+  setup-go v7, setup-node v7, setup-msbuild v3).
+- Bindings PR #10: before-fix proof done (run 49681920879: only the
+  devnode-cleanup and killed-creator tests fail, in all three bindings).
+  A Driver (ARM64) failure on its push run was the hosted runner's WDK
+  installer (exit 15605), not our code.
+- (Before rebase) #5 failed Build / Addon (x64, arm64) and Driver (ARM64); #6 fails Driver
   tests. Both branches are based before `0af3789`.
 
 ## Threads
