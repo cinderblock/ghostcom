@@ -23,6 +23,7 @@ package ghostcom
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"unsafe"
 )
 
@@ -56,7 +57,36 @@ var ErrDriverNotInstalled = errors.New(DriverNotInstalledHelp)
 var ErrUnsupportedPlatform = errors.New(
 	"ghostcom: only implemented for Windows; this build has no driver backend")
 
+// DeviceRecordError reports that a port was destroyed, but removing the
+// device record Windows keeps for it (its non-present PnP devnode and COM
+// Name Arbiter claim) failed. Needs administrator rights.
+type DeviceRecordError struct {
+	PortNumber uint32 // the destroyed port's COM number
+	Step       string // the setup call that failed
+	Err        error  // the underlying OS error
+}
+
+func (e *DeviceRecordError) Error() string {
+	return fmt.Sprintf(
+		"ghostcom: COM%d was destroyed, but removing its device record failed (%s; needs administrator): %v",
+		e.PortNumber, e.Step, e.Err)
+}
+
+func (e *DeviceRecordError) Unwrap() error { return e.Err }
+
 // Control is an open connection to the driver's control device.
+//
+// Port lifetime: CreatePort creates every port on one control handle that
+// lives as long as this process, with CreateFlagOwnedByHandle. Until the
+// port's companion is opened that handle owns it, so if the process dies
+// in between (killed, crashed) the OS closes the handle and the driver
+// destroys the port. Once a companion is open its handle owns the port
+// instead, and closing it destroys the port. Use CreatePersistentPort for
+// a port that must outlive this process, as `ghostcom create` does.
+//
+// DestroyPort also removes the device record Windows keeps for the port
+// (its PnP devnode and COM-number claim), so destroyed ports don't pile up
+// as phantom devices.
 type Control struct {
 	dev *device
 }
@@ -161,14 +191,33 @@ func (c *Control) ListPorts() ([]PortInfo, error) {
 	return ports, nil
 }
 
-// CreatePort creates a virtual COM port. A portNumber of 0 asks the
-// driver to auto-assign the lowest free number.
-func (c *Control) CreatePort(portNumber uint32) (CreatePortResponse, error) {
+// owner is the process-lifetime control handle that owns ports until
+// their companion opens (see Control). Opened on first use and never
+// closed: process exit closes it, which is the point.
+var owner struct {
+	sync.Mutex
+	dev *device
+}
+
+func ownerDevice() (*device, error) {
+	owner.Lock()
+	defer owner.Unlock()
+	if owner.dev == nil {
+		d, err := openControl()
+		if err != nil {
+			return nil, err
+		}
+		owner.dev = d
+	}
+	return owner.dev, nil
+}
+
+func createOn(dev *device, portNumber, flags uint32) (CreatePortResponse, error) {
 	var resp CreatePortResponse
-	req := CreatePortRequest{PortNumber: portNumber}
+	req := CreatePortRequest{PortNumber: portNumber, Flags: flags}
 
 	size := int(unsafe.Sizeof(resp))
-	raw, err := c.dev.ioctl(IoctlCreatePort, asBytes(&req), size)
+	raw, err := dev.ioctl(IoctlCreatePort, asBytes(&req), size)
 	if err != nil {
 		return resp, err
 	}
@@ -181,14 +230,46 @@ func (c *Control) CreatePort(portNumber uint32) (CreatePortResponse, error) {
 	return resp, nil
 }
 
-// DestroyPort destroys a virtual COM port by its companion index.
+// CreatePort creates a virtual COM port that lives no longer than this
+// process. A portNumber of 0 asks the driver to auto-assign the lowest
+// free number.
 //
-// Newer drivers treat this as idempotent and succeed for an index that
-// is already gone; older ones report "element not found".
+// The port is owned by a control handle this process holds open for its
+// whole lifetime (not by c), so it survives c.Close. It is destroyed by
+// DestroyPort, by closing its companion once one has been opened, or by
+// this process exiting or being killed, whichever comes first.
+func (c *Control) CreatePort(portNumber uint32) (CreatePortResponse, error) {
+	dev, err := ownerDevice()
+	if err != nil {
+		return CreatePortResponse{}, err
+	}
+	return createOn(dev, portNumber, CreateFlagOwnedByHandle)
+}
+
+// CreatePersistentPort creates a virtual COM port that outlives this
+// process. It stays until DestroyPort is called (from any process) or a
+// companion that opened it closes. This is what `ghostcom create` uses;
+// prefer CreatePort otherwise, so a crash cannot leak the port.
+func (c *Control) CreatePersistentPort(portNumber uint32) (CreatePortResponse, error) {
+	return createOn(c.dev, portNumber, 0)
+}
+
+// DestroyPort destroys a virtual COM port by its companion index, and the
+// device record Windows keeps for it (its PnP devnode and COM-number
+// claim).
+//
+// Destroying a port that is already gone succeeds (the driver may have
+// reaped it when its companion closed), and still removes the record.
+// Removing the record needs administrator rights, as destroying does; if
+// only that part fails the error is a *DeviceRecordError.
 func (c *Control) DestroyPort(companionIndex uint32) error {
 	req := DestroyPortRequest{CompanionIndex: companionIndex}
-	_, err := c.dev.ioctl(IoctlDestroyPort, asBytes(&req), 0)
-	return err
+	if _, err := c.dev.ioctl(IoctlDestroyPort, asBytes(&req), 0); err != nil {
+		return err
+	}
+	// The companion index is the port number: the driver pairs COM<N> with
+	// GCOM<N> (driver/windows/src/portpair.c).
+	return removePortDevice(companionIndex)
 }
 
 // Close closes the control device.

@@ -43,5 +43,9 @@ func (d *device) read(o *overlapped, buf []byte) (int, error) {
 
 func (d *device) writeAll(o *overlapped, data []byte) error { return ErrUnsupportedPlatform }
 
+// removePortDevice removes the OS device record a destroyed port leaves
+// behind. There is nothing to remove where there is no driver.
+func removePortDevice(portNumber uint32) error { return nil }
+
 func (d *device) cancelIO()    {}
 func (d *device) close() error { return nil }
