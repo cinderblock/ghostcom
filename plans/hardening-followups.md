@@ -18,7 +18,7 @@ security entry. Verified on blackhole CI, never on the host.
 2. [ ] Driver PR: companion devices limited to Administrators and SYSTEM,
    and find why Python's `open()` gets EACCES on a COM port (ISSUES.md,
    Security and Bun/Python entries).
-3. [ ] Bindings PR: Rust, Python and Go `destroy` uninstall the devnode
+3. [x] Bindings PR (#10, `d6ed7c4`): Rust, Python and Go `destroy` uninstall the devnode
    (`DiUninstallDevice`, as Node does) and create ports with the owned
    (process-lifetime) flag; binding tests cover both.
 4. [ ] Master green on blackhole after all merges; ISSUES.md entries closed.

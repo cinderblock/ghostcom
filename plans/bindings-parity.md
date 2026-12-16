@@ -30,14 +30,28 @@ Bring the three pure bindings up to Node (PR #8, `d30de87`):
   test binary re-exec'd / `python -c`, killed with TerminateProcess).
 
 ## Steps
-1. [ ] Rust fix + tests
-2. [ ] Python fix + tests
-3. [ ] Go fix + tests
-4. [ ] READMEs, parity script, ISSUES.md, ATTEMPTS.md
-5. [ ] verify/ branch: tests only, confirm they fail; delete it
-6. [ ] PR, green, squash-merge; master CI
+1. [x] Rust fix + tests
+2. [x] Python fix + tests
+3. [x] Go fix + tests
+4. [x] READMEs, parity script, ISSUES.md, ATTEMPTS.md
+5. [x] verify/ branch: tests only, confirm they fail; delete it
+6. [x] PR #10 squash-merged as d6ed7c4; master CI run 49694299853 success
 
 ## Findings
+- master's `windows` 0.62 -> 0.101 bump (b650a12, #5) merged in as 25ac63b
+  with no code changes: `sys/windows/devnode.rs` compiles and passes clippy
+  as is.
+- Verify run 49679171633 found two test-harness bugs (fixed in 37a6a89):
+  libtest prints `test process_exit_child ... ` with no newline, so the
+  Rust parent never saw a line *starting* with the marker ("child never
+  reported its port: Timeout"); Go's child `select {}` died with "fatal
+  error: all goroutines are asleep - deadlock!" instead of idling.
+- Verify run 49681920879 (tests + harness fix, no fixes): in all three
+  bindings exactly devnode-cleanup ("devnode survived destroy") and
+  unattached-killed-creator ("outlived its killed creator") fail; the
+  other process-exit cases pass, as in Node's before-fix run. Branch deleted.
+- Push run 49681925167: Driver (ARM64) failed in "WDK installer failed:
+  exit 15605" (runner setup, not our code); same job passed in the PR run.
 
 ## Things not to do
 - Run anything driver-side on this host. `sc.exe delete/stop GhostCOM`.
