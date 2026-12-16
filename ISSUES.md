@@ -117,9 +117,10 @@
   remaining hole was a port created but never attached. Protocol 1.1 adds
   `GCOM_CREATE_FLAG_OWNED_BY_HANDLE`: the creating control handle owns the
   port until a companion opens it, and its `EvtFileCleanup` destroys ports it
-  still owns. The Node binding creates on one process-lifetime control handle
-  with the flag. The Rust, Python and Go bindings don't use it yet (entry
-  below). Covered by `node/tests/process-exit.test.ts`.
+  still owns. Every binding creates on one process-lifetime control handle
+  with the flag; the Rust, Python and Go `create_persistent_port` (used by
+  `ghostcom create`) doesn't. Covered by `node/tests/process-exit.test.ts`
+  and the process-exit cases in the binding tests (entry below).
 
 - [x] **Destroying a port leaves its PnP devnode and ComDB claim behind**: A *clean*
   create/destroy round-trip — no crash, no kill, explicit `IOCTL_GCOM_DESTROY_PORT` —
@@ -162,10 +163,11 @@
   Ports class installer's `DIF_REMOVE`, which only runs from user mode.
   `destroyPort` now waits for the child to go non-present, then calls
   `DiUninstallDevice` (not `CM_Uninstall_DevNode`, which skips the class
-  installer and leaves the claim). Node binding only so far (entry below).
-  Covered by `node/tests/devnode-cleanup.test.ts`.
+  installer and leaves the claim). Every binding does this (entry below).
+  Covered by `node/tests/devnode-cleanup.test.ts` and the devnode-cleanup
+  case in each binding's tests.
 
-- [ ] **Rust, Python and Go bindings don't remove devnodes or use owned
+- [x] **Rust, Python and Go bindings don't remove devnodes or use owned
   creates**: the fixes for the two entries above are in the Node binding
   only. `destroy` in the other three still leaves the devnode and its ComDB
   claim, and a port they create is not reaped if the process dies before the
@@ -173,6 +175,20 @@
   CLI, then `pnputil /enum-devices /class Ports /disconnected`. Why it
   matters: the same phantom-devnode and ComDB exhaustion as above, from any
   binding but Node.
+
+  **Fixed.** All three now do what Node does: `destroy_port` /
+  `DestroyPort` uninstalls the devnode after the destroy IOCTL
+  (`DiUninstallDevice`), and `create_port` / `CreatePort` creates with
+  `GCOM_CREATE_FLAG_OWNED_BY_HANDLE` on a process-lifetime control handle.
+  The new `create_persistent_port` / `CreatePersistentPort` keeps the old
+  outlive-the-process behaviour for `ghostcom create`. Covered by, in each
+  of `rust/tests/driver.rs`, `python/tests/test_driver.py` and
+  `go/driver_test.go`: the devnode-cleanup case
+  (`destroy_removes_devnode_and_comdb_claim`) and the three process-exit
+  cases (`unattached_port_dies_with_its_killed_creator`,
+  `attached_port_dies_with_its_killed_owner`,
+  `created_port_stays_while_its_process_lives`; `test_`-prefixed in
+  Python, CamelCase in Go).
 
 - [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
   doesn't work. Must use `devcon remove` instead. Should document this clearly and
