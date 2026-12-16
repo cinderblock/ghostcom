@@ -2604,6 +2604,61 @@ confirms the old "requires driver rebuild" entry was already in effect.
   opens, and `ghostcom create` relies on ports outliving the command.
 
 
+## 2026-12-15 — Rust, Python and Go: devnode cleanup and owned creates
+
+Branch `fix/bindings-parity`, plan `plans/bindings-parity.md`, PR #10
+(squash `d6ed7c4`). No driver change, nothing installed or loaded on the
+dev host; every driver test ran in the blackhole CI VM.
+
+### What changed
+
+The three pure bindings now match the Node addon (PR #8):
+
+- `destroy_port` / `DestroyPort` uninstalls the port's devnode after the
+  destroy IOCTL, as `node/addon/src/platform/windows/devnode.rs` does:
+  wait for the child to go non-present, `CMP_WaitNoPendingInstallEvents`,
+  `DiUninstallDevice`. Rust via the `windows` crate, Python via ctypes,
+  Go via `syscall.NewLazyDLL` with absolute System32 paths (newdev.dll is
+  not a KnownDLL). A failure there is its own error type
+  (`Error::DeviceRecord`, `DeviceRecordError`, `*DeviceRecordError`).
+- `create_port` / `CreatePort` creates with
+  `GCOM_CREATE_FLAG_OWNED_BY_HANDLE` on a process-lifetime control handle
+  (a static / module global / package var, opened on first use, never
+  closed). New `create_persistent_port` / `CreatePersistentPort` (flags 0)
+  is what `ghostcom create` uses, so its port still outlives the command.
+  This is not the per-call owned create the entry above warns against.
+
+### Result
+
+Tests in each binding: devnode cleanup, plus three process-exit cases
+(child killed before / after opening the companion, port stays while its
+process lives). The child is the test binary itself (Rust, Go) or
+`python -c`, killed with TerminateProcess.
+
+- Before-fix proof, run 49681920879 (tests only, temporary branch, since
+  deleted): in all three bindings exactly the devnode-cleanup ("devnode
+  survived destroy") and the unattached-killed-creator ("outlived its
+  killed creator") cases failed; the other two passed, as in Node's
+  before-fix run.
+- PR runs 49681933272 (`37a6a89`) and 49690367825 (`8b6217e`, after
+  merging master's `windows` 0.101 and Actions bumps): all 12 checks
+  green, every new case passing in all three bindings, post-run sweep
+  "nothing leaked".
+- Master after the merge, run 49694299853 (`d6ed7c4`): success, binding
+  tests all passing, sweep "nothing leaked".
+- `windows` 0.62 -> 0.101 needed no code change in the ported devnode code.
+
+### Do not
+
+- Do not match a test child's report with a line *prefix* in Rust: libtest
+  prints `test <name> ... ` without a newline before the test body runs,
+  so the marker lands mid-line (run 49679171633: "child never reported
+  its port: Timeout").
+- Do not park a Go test child with `select {}`: with every goroutine
+  blocked the runtime aborts ("fatal error: all goroutines are asleep -
+  deadlock!") and the child exits instead of waiting to be killed.
+
+
 ## 2026-12-15 — Companion ACL, and Python open() EACCES on COM ports
 
 Branch `fix/companion-acl`, PR #9, plan `plans/hardening-followups.md`
