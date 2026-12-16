@@ -333,8 +333,10 @@ fn run_and_kill(open_companion: bool) -> u32 {
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Some(ci) = line.strip_prefix(CHILD_MARK) {
-                let _ = tx.send(ci.trim().parse::<u32>());
+            // Not a prefix: libtest prints "test process_exit_child ... "
+            // without a newline before the test body runs.
+            if let Some(at) = line.find(CHILD_MARK) {
+                let _ = tx.send(line[at + CHILD_MARK.len()..].trim().parse::<u32>());
                 break;
             }
         }

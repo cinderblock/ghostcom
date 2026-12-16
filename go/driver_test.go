@@ -424,7 +424,11 @@ func TestProcessExitChild(t *testing.T) {
 		}
 	}
 	fmt.Printf("%s%d\n", childMark, p.CompanionIndex)
-	select {}
+	// Not select{}: with every goroutine blocked the runtime aborts with
+	// "all goroutines are asleep - deadlock!", and the child must be killed.
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 // runAndKill runs TestProcessExitChild in a child process, waits for it to
@@ -455,7 +459,8 @@ func runAndKill(t *testing.T, openCompanion bool) uint32 {
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
-			if rest, ok := strings.CutPrefix(sc.Text(), childMark); ok {
+			if at := strings.Index(sc.Text(), childMark); at >= 0 {
+				rest := sc.Text()[at+len(childMark):]
 				if n, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 32); err == nil {
 					reported <- uint32(n)
 				}
