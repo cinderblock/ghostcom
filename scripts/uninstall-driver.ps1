@@ -32,16 +32,13 @@ Write-Host ""
 
 Write-Host "Removing Root\GhostCOM device node(s)..." -ForegroundColor Yellow
 
-$devices = Get-PnpDevice -ErrorAction SilentlyContinue |
-    Where-Object {
-        $_.InstanceId -like "ROOT\SYSTEM\*" -and
-        $_.FriendlyName -match "GhostCOM Virtual COM Port Controller"
-    }
+. (Join-Path $PSScriptRoot "root-device.ps1")
+$devices = @(Get-GhostComRootDevice)
 
-if ($devices) {
-    foreach ($d in $devices) {
-        Write-Host "  $($d.InstanceId) - $($d.FriendlyName)" -ForegroundColor Gray
-        pnputil /remove-device $d.InstanceId 2>&1 | Out-Null
+if ($devices.Count -gt 0) {
+    foreach ($id in $devices) {
+        Write-Host "  $id" -ForegroundColor Gray
+        pnputil /remove-device $id 2>&1 | Out-Null
     }
 } else {
     Write-Host "  (none found)" -ForegroundColor Gray

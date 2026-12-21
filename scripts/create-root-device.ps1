@@ -13,6 +13,10 @@
     Needed because pnputil /add-driver /install only stages packages and
     binds them to EXISTING devices - it does not create ROOT-enumerated
     devnodes from scratch.
+
+    Refuses to run if a Root\GhostCOM node already exists in any state: a
+    second one can never start. If installing the driver fails, the node it
+    just created is removed again, so a retry starts clean.
 #>
 
 param(
@@ -28,6 +32,13 @@ if (-not (Test-Path $InfPath)) {
 }
 
 $InfPath = (Resolve-Path $InfPath).Path
+
+. (Join-Path $PSScriptRoot "root-device.ps1")
+$existing = @(Get-GhostComRootDevice)
+if ($existing.Count -gt 0) {
+    Write-Error "Root\GhostCOM already exists ($($existing -join ', ')). Update it with install-driver.ps1, or remove it with uninstall-driver.ps1."
+    exit 1
+}
 
 Write-Host "Creating root device Root\GhostCOM and installing $InfPath" -ForegroundColor Cyan
 
@@ -85,6 +96,7 @@ public static class DevInstaller {
 
     public const int SPDRP_HARDWAREID = 0x01;
     public const int DICD_GENERATE_ID = 0x01;
+    public const int DIF_REMOVE = 0x05;
     public const int DIF_REGISTERDEVICE = 0x19;
     public const int INSTALLFLAG_FORCE = 0x01;
 
@@ -109,8 +121,13 @@ public static class DevInstaller {
                 return Marshal.GetLastWin32Error();
 
             bool rebootRequired;
-            if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, hardwareId, infPath, INSTALLFLAG_FORCE, out rebootRequired))
-                return Marshal.GetLastWin32Error();
+            if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, hardwareId, infPath, INSTALLFLAG_FORCE, out rebootRequired)) {
+                int error = Marshal.GetLastWin32Error();
+                // Don't leave a driverless node for the next install to trip over.
+                if (!SetupDiCallClassInstaller(DIF_REMOVE, devInfoSet, ref devInfoData))
+                    Console.Error.WriteLine("Could not remove the new device node: Win32 error " + Marshal.GetLastWin32Error());
+                return error;
+            }
 
             return 0;
         } finally {
@@ -131,6 +148,6 @@ if ($rc -eq 0) {
     Write-Host "Device created and driver installed." -ForegroundColor Green
     exit 0
 } else {
-    Write-Host "Install failed with Win32 error: $rc (0x{0:X})" -f $rc -ForegroundColor Red
+    Write-Host ("Install failed with Win32 error: {0} (0x{0:X8})" -f $rc) -ForegroundColor Red
     exit $rc
 }

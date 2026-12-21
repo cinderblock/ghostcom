@@ -173,6 +173,33 @@ if ($infs.Count -eq 0) {
     Write-Host "Copied $($infs.Count) INF file(s) to output directory: $(($infs.Name) -join ', ')"
 }
 
+# ── Stamp DriverVer ────────────────────────────────────────────
+#
+# Windows keeps the installed driver when a new package has the same
+# DriverVer, so a rebuild was silently not picked up until someone edited
+# the INF. Stamp the copies in the output directory: today's date, and the
+# source INF's version with its fourth part replaced by the time of day in
+# 2-second steps (it must fit in 16 bits). UTC, because Inf2Cat rejects a
+# date in the future.
+
+$stampinf = Join-Path $wdkRoot "bin\10.0.26100.0\x64\stampinf.exe"
+if (-not (Test-Path $stampinf)) {
+    throw "stampinf.exe not found at $stampinf. Install the WDK 10.0.26100 tools."
+}
+$utc = [DateTime]::UtcNow
+$stampDate = $utc.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
+$stampBuild = [int][Math]::Floor($utc.TimeOfDay.TotalSeconds / 2)
+foreach ($inf in $infs) {
+    $built = Join-Path $buildDir $inf.Name
+    if ((Get-Content $built -Raw) -notmatch '(?m)^DriverVer\s*=\s*[\d/]+,(\d+\.\d+\.\d+)\.\d+') {
+        throw "$($inf.Name) has no 'DriverVer = date,a.b.c.d' line to stamp."
+    }
+    $version = "$($Matches[1]).$stampBuild"
+    & $stampinf -f $built -d $stampDate -v $version | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "stampinf failed on $built (exit $LASTEXITCODE)." }
+    Write-Host "Stamped $($inf.Name): DriverVer = $stampDate,$version"
+}
+
 # ── Self-sign for testing ─────────────────────────────────────
 #
 # Signing is on by default - an unsigned .sys will not load on a

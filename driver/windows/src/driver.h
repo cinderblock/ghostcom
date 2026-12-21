@@ -134,6 +134,13 @@ typedef struct _GCOM_PORT_PAIR {
     /* COM-side WaitCommEvent queue */
     WDFQUEUE             WaitMaskQueue;
 
+    /*
+     * SERIAL_EV_* bits in the wait mask that have happened since the last
+     * WaitCommEvent completed (serial.sys's HistoryMask). Protected by
+     * SignalLock.
+     */
+    ULONG                EventHistory;
+
     /* Serial timeouts (set by COM side). Protected by DataLock. */
     SERIAL_TIMEOUTS      Timeouts;
 
@@ -272,8 +279,8 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GCOM_FILE_CTX, GcomGetFileContext)
  * the surplus bytes were silently discarded. See ATTEMPTS.md
  * 2026-08-02.
  *
- * WDF zero-initializes request contexts, so BytesWritten starts at 0
- * without an explicit initializer.
+ * WDF recycles request objects without zeroing their context, so the
+ * write handlers set BytesWritten to 0 before queueing a request.
  */
 typedef struct _GCOM_WRITE_CTX {
     ULONG BytesWritten;
@@ -340,6 +347,14 @@ EVT_WDF_FILE_CLOSE                  GcomComEvtFileClose;
  * CompanionToCom or queues a COM read.
  */
 VOID GcomComPumpLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+);
+
+/*
+ * Move pended COM writes into the ComToCompanion ring. Caller holds
+ * DataLock. Call after anything that frees space in that ring.
+ */
+VOID GcomComResumeWritesLocked(
     _In_ PGCOM_PORT_PAIR PortPair
 );
 
@@ -422,6 +437,13 @@ BOOLEAN GcomSignalDeliverLocked(
     _In_ PGCOM_PORT_PAIR PortPair
 );
 
+/* Complete pending WaitCommEvent IRPs with Events; caller holds
+ * SignalLock. Returns TRUE if there was one. */
+BOOLEAN GcomCompleteWaitsLocked(
+    _In_ PGCOM_PORT_PAIR PortPair,
+    _In_ ULONG Events
+);
+
 /* Satisfy pending reads from the ring buffer. */
 VOID GcomDrainRingToReads(
     _In_ PGCOM_RING_BUFFER Ring,
@@ -437,7 +459,8 @@ ULONG GcomDrainWritesToRing(
     _In_ WDFQUEUE PeerReadQueue
 );
 
-/* Complete pending WaitCommEvent IRPs if appropriate. */
+/* Record comm events and complete pending WaitCommEvent IRPs. Takes
+ * SignalLock; may be called with DataLock held. */
 VOID GcomCheckWaitMask(
     _In_ PGCOM_PORT_PAIR PortPair,
     _In_ ULONG Events

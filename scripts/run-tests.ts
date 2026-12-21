@@ -7,8 +7,8 @@
  * touch that server here, since killing and respawning it would
  * orphan an unsupervised process and race the task's restart policy.
  *
- * Bun's parallel test runner conflicts with driver state, so files
- * run one at a time. Each file produces a JUnit XML in allure-results/.
+ * Every file uses the same driver, so files run one at a time, each in
+ * its own process with its own time limit. Each file produces a JUnit XML in allure-results/.
  * After all files finish, the Allure report is regenerated.
  */
 import { spawnSync } from "node:child_process";
@@ -43,6 +43,8 @@ const TESTS = [
   // Driver-semantics regressions (plans/driver-bugs.md).
   // Full COMMTIMEOUTS semantics on COM-side reads.
   "node/tests/read-timeouts.test.ts",
+  // Write order, purge, FlushFileBuffers, comm events, fs.openSync.
+  "node/tests/com-semantics.test.ts",
   // Signal changes latched while no wait is pending.
   "node/tests/signal-latch.test.ts",
   // Control device: admin-only create/destroy, list open to everyone.

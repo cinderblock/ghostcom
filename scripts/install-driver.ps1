@@ -68,16 +68,16 @@ if ($TestSign) {
 
 # ── Detect existing device instance ────────────────────────────
 
-$existing = Get-PnpDevice -ErrorAction SilentlyContinue |
-    Where-Object {
-        $_.InstanceId -like "ROOT\SYSTEM\*" -and
-        $_.FriendlyName -match "GhostCOM Virtual COM Port Controller"
-    } |
-    Select-Object -First 1
+. (Join-Path $PSScriptRoot "root-device.ps1")
+$existing = @(Get-GhostComRootDevice)
+if ($existing.Count -gt 1) {
+    Write-Error "Found $($existing.Count) Root\GhostCOM devices ($($existing -join ', ')); only one can work. Run uninstall-driver.ps1 to remove them all, then install again."
+    exit 1
+}
 
 # ── Install ────────────────────────────────────────────────────
 
-if (-not $existing) {
+if ($existing.Count -eq 0) {
     # First-time install or post-uninstall - no Root\GhostCOM node exists,
     # and pnputil can't create one on its own. Fall back to our SetupAPI
     # bootstrap (the devcon-free devcon-install replacement).
@@ -95,7 +95,7 @@ if (-not $existing) {
         exit 1
     }
 } else {
-    Write-Host "Found existing device $($existing.InstanceId) - updating its driver." -ForegroundColor Green
+    Write-Host "Found existing device $($existing[0]) - updating its driver." -ForegroundColor Green
 
     $result = & pnputil /add-driver $infFile /install 2>&1 | Out-String
     Write-Host $result

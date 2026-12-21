@@ -78,7 +78,9 @@ bun run build:driver
 That runs [`scripts/build-driver.ps1`](../scripts/build-driver.ps1),
 which locates MSBuild via `vswhere`, builds, self-signs the `.sys` with
 a test certificate, generates a catalog with `Inf2Cat`, and signs that
-too. Output lands in `windows/build/<Platform>/Release/`.
+too. Output lands in `windows/build/<Platform>/Release/`. The INF copies there
+get a new `DriverVer` on every build, so installing a rebuild replaces the
+installed driver.
 
 ## Installing
 
@@ -107,7 +109,7 @@ Two commands look reasonable and are not. Both are documented in
   what `scripts/uninstall-driver.ps1` does.
 - **Never `sc.exe stop GhostCOM`.** PnP kernel drivers return error 1052
   ("control not valid") even when marked STOPPABLE. Use
-  `devcon restart` or `pnputil /remove-device`.
+  `bun run uninstall:driver` or `pnputil /remove-device`.
 
 The update sequence that avoids a reboot:
 

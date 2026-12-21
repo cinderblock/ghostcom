@@ -227,21 +227,6 @@ GcomCompanionCreate(
         return status;
     }
 
-    /*
-     * Clear the DO_EXCLUSIVE flag from the underlying WDM device object.
-     * WdfDeviceInitSetExclusive(FALSE) doesn't reliably work for control
-     * devices — the I/O manager still rejects CreateFile with
-     * STATUS_SHARING_VIOLATION. Clearing the flag directly fixes this.
-     */
-    {
-        PDEVICE_OBJECT wdmDevice = WdfDeviceWdmGetDeviceObject(compDevice);
-        if (wdmDevice) {
-            wdmDevice->Flags &= ~DO_EXCLUSIVE;
-            TraceEvents(0, 0, "GCOM%lu: cleared DO_EXCLUSIVE from WDM device",
-                        PortPair->CompanionIndex);
-        }
-    }
-
     /* Store port pair reference. */
     PGCOM_PORT_DEVICE_CTX portDevCtx = GcomGetPortDeviceContext(compDevice);
     portDevCtx->PortPair = PortPair;
@@ -387,14 +372,16 @@ GcomCompEvtRead(
 
     if (bytesRead > 0) {
         /* Unblock any pending COM-side writes. */
-        if (pp->ComWriteQueue) {
-            GcomDrainWritesToRing(&pp->ComToCompanion,
-                                  pp->ComWriteQueue,
-                                  pp->CompReadQueue);
-        }
+        GcomComResumeWritesLocked(pp);
+        BOOLEAN ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
         WdfSpinLockRelease(pp->DataLock);
 
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, bytesRead);
+
+        /* Notify WaitCommEvent: everything the COM side wrote is taken. */
+        if (ringEmpty) {
+            GcomCheckWaitMask(pp, SERIAL_EV_TXEMPTY);
+        }
     } else {
         /* No data available — pend the request (overlapped ReadFile). */
         st = WdfRequestForwardToIoQueue(Request, pp->CompReadQueue);
@@ -435,122 +422,56 @@ GcomCompEvtWrite(
         return;
     }
 
+    ULONG requested = (ULONG)min(inputLen, Length);
+    ULONG events = 0;
+    BOOLEAN dropped = FALSE;
+
     WdfSpinLockAcquire(pp->DataLock);
 
     /*
-     * Drop policy — when MaxRxQueued is set, cap the COM-side RX
-     * queue at that many bytes.  Any write that would push past
-     * the cap is truncated and SERIAL_ERROR_QUEUEOVERRUN is
-     * latched so the COM-side app sees the overflow on its next
-     * ClearCommError / IOCTL_SERIAL_GET_COMMSTATUS.
-     *
-     * When the policy drops, we still complete with the *full*
-     * requested length so the companion-side writer doesn't see
-     * backpressure — matching the lossy hardware-style behavior we're
-     * emulating. That is ONLY correct when `dropped` is set; without a
-     * drop policy a partial write is pended, never reported as whole.
+     * Drop policy — when MaxRxQueued is set, cap the COM-side RX queue
+     * at that many bytes. A write that would push past the cap is
+     * truncated, SERIAL_ERROR_QUEUEOVERRUN is latched so the COM-side app
+     * sees the overflow on its next ClearCommError, and the write still
+     * completes with its full length: as with hardware, the sender is not
+     * told. This is the only case where a write may lose bytes.
      */
-    ULONG requested = (ULONG)min(inputLen, Length);
-
-    /*
-     * As on the COM side: EvtIoWrite only sees NEW requests, so this
-     * path always starts at offset 0 and BytesWritten is assigned, never
-     * read, here. Resumes go through GcomDrainWritesToRing. WDF recycles
-     * request objects without guaranteeing a zeroed context, so reading
-     * a stale value would skip the head of the caller's buffer.
-     */
-    PGCOM_WRITE_CTX wctx = GcomGetWriteContext(Request);
-
-    ULONG toWrite = requested;
-    BOOLEAN dropped = FALSE;
-
     if (pp->MaxRxQueued > 0) {
-        ULONG currentlyQueued = GcomRingReadAvailable(&pp->CompanionToCom);
-        ULONG allowed = (currentlyQueued >= pp->MaxRxQueued)
+        ULONG queued = GcomRingReadAvailable(&pp->CompanionToCom);
+        ULONG allowed = (queued >= pp->MaxRxQueued)
                             ? 0
-                            : pp->MaxRxQueued - currentlyQueued;
-        if (toWrite > allowed) {
-            toWrite = allowed;
+                            : pp->MaxRxQueued - queued;
+        if (requested > allowed) {
             dropped = TRUE;
+            events |= SERIAL_EV_ERR;
             pp->PendingErrors |= SERIAL_ERROR_QUEUEOVERRUN;
+            if (GcomRingWrite(&pp->CompanionToCom,
+                              (const PUCHAR)inputBuf, allowed) > 0) {
+                events |= SERIAL_EV_RXCHAR;
+            }
         }
     }
 
-    ULONG bytesWritten = 0;
-    if (toWrite > 0) {
-        bytesWritten = GcomRingWrite(&pp->CompanionToCom,
-                                      (const PUCHAR)inputBuf,
-                                      toWrite);
-    }
-    wctx->BytesWritten = bytesWritten;
-
     /*
-     * Whatever landed must become visible to the COM side immediately —
-     * whether or not this request is finished. Doing this before the
-     * pend below is what keeps a partially-written request from
-     * deadlocking: the reader drains the ring, which frees space, which
-     * resumes us via GcomDrainWritesToRing.
+     * Any other write goes through CompWriteQueue, for the same ordering
+     * and never-short reasons as GcomComEvtWrite. The pump moves it into
+     * the ring, serves the COM side's reads, and raises EV_RXCHAR.
      */
-    if (bytesWritten > 0) {
-        KdPrintEx((DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
-            "ghostcom [COMP WRITE]: wrote %lu bytes to ring, draining to COM reads\n",
-            bytesWritten));
+    if (!dropped) {
+        GcomGetWriteContext(Request)->BytesWritten = 0;
+        st = pp->CompWriteQueue
+                 ? WdfRequestForwardToIoQueue(Request, pp->CompWriteQueue)
+                 : STATUS_DEVICE_NOT_CONNECTED;
+    }
+    if (NT_SUCCESS(st)) {
         GcomComPumpLocked(pp);
     }
-
-    /*
-     * Finished when the whole buffer is in, or when the drop policy
-     * deliberately discarded the surplus.
-     *
-     * This used to complete with `requested` whenever ANY bytes made it
-     * into the ring, so a partially-accepted write reported full success
-     * and the surplus was thrown away. Under sustained load that silently
-     * lost a handful of bytes per megabyte — nondeterministically, since
-     * it only bit when the ring happened to be nearly full. That is what
-     * made throughput.test.ts stall a few bytes short of its target.
-     */
-    if (!dropped && bytesWritten < requested) {
-        st = WdfRequestForwardToIoQueue(Request, pp->CompWriteQueue);
-
-        if (NT_SUCCESS(st)) {
-            /*
-             * Same deadlock as the COM side: GcomDrainRingToReads above
-             * may have just emptied the ring into a pending COM read, and
-             * the only other resume trigger (GcomComEvtRead) fires solely
-             * when a read finds data — impossible while the ring is empty
-             * waiting on this request. Resume now if space is free.
-             */
-            GcomDrainWritesToRing(&pp->CompanionToCom,
-                                  pp->CompWriteQueue,
-                                  NULL);
-            GcomComPumpLocked(pp);
-        }
-
-        WdfSpinLockRelease(pp->DataLock);
-
-        if (!NT_SUCCESS(st)) {
-            WdfRequestComplete(Request, st);
-        } else if (bytesWritten > 0) {
-            GcomCheckWaitMask(pp, SERIAL_EV_RXCHAR);
-        }
-        return;
-    }
-
     WdfSpinLockRelease(pp->DataLock);
 
-    /*
-     * Report the full requested length: either every byte is in the
-     * ring, or the drop policy discarded the surplus on purpose and the
-     * reader will see SERIAL_ERROR_QUEUEOVERRUN on its next
-     * ClearCommError.
-     */
-    WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
-
-    /* Notify WaitCommEvent on the COM side. */
-    ULONG events = 0;
-    if (bytesWritten > 0) events |= SERIAL_EV_RXCHAR;
-    if (dropped)          events |= SERIAL_EV_ERR;
-    if (events) {
+    if (!NT_SUCCESS(st)) {
+        WdfRequestComplete(Request, st);
+    } else if (dropped) {
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, requested);
         GcomCheckWaitMask(pp, events);
     }
 }

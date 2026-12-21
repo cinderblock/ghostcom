@@ -187,7 +187,7 @@ try {
     Copy-Item -Path $cerPath -Destination (Join-Path $guestDir "$CertName.cer") -ToSession $session -Force
 
     # The installer scripts run in the guest, so they have to go too.
-    foreach ($s in @('install-driver.ps1', 'create-root-device.ps1')) {
+    foreach ($s in @('install-driver.ps1', 'create-root-device.ps1', 'root-device.ps1')) {
         Copy-Item -Path (Join-Path $PSScriptRoot $s) -Destination (Join-Path $guestDir $s) -ToSession $session -Force
     }
     Write-Host '  Copied.' -ForegroundColor Gray
