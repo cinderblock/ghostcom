@@ -190,9 +190,10 @@
   `created_port_stays_while_its_process_lives`; `test_`-prefixed in
   Python, CamelCase in Go).
 
-- [ ] **`sc stop` returns error 1052**: By design for PnP kernel drivers — `sc stop`
-  doesn't work. Must use `devcon remove` instead. Should document this clearly and
-  provide a helper command/script.
+- [x] **`sc stop` returns error 1052**: by design for PnP kernel drivers. Use
+  `bun run uninstall:driver`, or `pnputil /remove-device`; never `sc stop` or
+  `sc delete`. Documented in [`driver/README.md`](driver/README.md), "Critical
+  rules".
 
 ## Known Limitations (not bugs, not currently planned)
 
@@ -230,61 +231,41 @@
   combination follows serial.sys. Kept because existing callers, and the test
   suite, read with all-zero timeouts and a buffer larger than the message.
 
-- [ ] **Duplicate PnP device nodes**: `devcon install` sometimes creates a second
-  device node (e.g., `ROOT\SYSTEM\0001` and `ROOT\SYSTEM\0002`) when one already
-  exists. The second fails with `STATUS_OBJECT_NAME_COLLISION` because
-  `\\Device\\GCOMControl` already exists. Should check for existing devices before
-  creating.
+- [x] **Duplicate PnP device nodes**: installing sometimes created a second
+  device node (e.g. `ROOT\SYSTEM\0001` and `ROOT\SYSTEM\0002`) when one already
+  existed. The second fails with `STATUS_OBJECT_NAME_COLLISION` because
+  `\Device\GCOMControl` already exists.
 
-- [ ] **`createPort` succeeds in JS but no COM child PDO appears in Device Manager**:
-  Running `node/examples/echo.ts 10` prints `✓ COM10 is ready` and the bun process stays
-  alive holding the port, but the OS does not see a real COM port:
+  **Fixed**: the scripts looked for the existing device by friendly name, which
+  a node only has once a driver is installed on it, so the node a failed
+  install left behind was missed. They now match the hardware ID
+  (`scripts/root-device.ps1`), `create-root-device.ps1` refuses to add a second
+  node, and it removes its own node when the driver install fails.
 
-  - Device Manager shows **"GhostCOM Virtual COM Port Controller"** under *System
-    devices* (InstanceId `ROOT\SYSTEM\0001`, service `GhostCOM`, status OK), but
-    the **Ports (COM & LPT)** class is empty.
-  - `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` has no entry for COM10.
-  - `Get-CimInstance Win32_SerialPort` returns nothing.
-  - Opening `COM10` via `[System.IO.Ports.SerialPort]` fails with `The port 'COM10'
-    does not exist.`
-  - No child PDOs of the root controller exist.
-
-  Meaning: the JS/addon layer reports success, but the driver is not enumerating
-  a child PDO for the COM side (or is creating one without registering the
-  `SerialPort` device interface GUID / SERIALCOMM entry that makes it appear in
-  the Ports class and be openable by external apps).
-
-  Likely culprits, in order:
-  1. Driver bug — `createPort` IOCTL reaches the driver but doesn't call
-     `WdfPdoInitAllocate` / `WdfDeviceCreate` (or is missing the device-interface
-     registration / SERIALCOMM write).
-  2. INF/hardware-ID mismatch — the child PDO is created but Windows can't match
-     a driver section in `ghostcom.inf` for the Ports class install, so it
-     silently fails. Check `C:\Windows\INF\setupapi.dev.log`.
-  3. Addon returns success before the PDO is actually enumerated (no wait on
-     device-arrival notification).
-
-  **Repro**: `bun run node/examples/echo.ts 10`, then check `Get-PnpDevice -Class Ports`
-  and `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM`.
+- [x] **`createPort` succeeds in JS but no COM child PDO appears in Device
+  Manager**: two causes, both fixed. The child PDO failed `BusQueryDeviceID`
+  with `STATUS_NOT_SUPPORTED`, so PnP dropped it (ATTEMPTS.md, 2026-04-19), and
+  `install-driver.ps1` never staged `ghostcom-port.inf`, so on a clean machine
+  the child had no class or friendly name (ATTEMPTS.md, 2026-08-03). Covered by
+  `node/tests/enumeration.test.ts`, which passes in a fresh VM on every CI run.
 
 ## Build & Deploy
 
-- [ ] **Driver store caching**: `devcon install` doesn't update the driver store
-  binary unless the INF `DriverVer` is bumped. Requires manually incrementing the
-  version for every rebuild during development. Should automate version bumping in
-  the build script.
+- [x] **Driver store caching**: Windows keeps the installed driver when the
+  package's `DriverVer` has not changed, so every rebuild needed a manual
+  version bump. **Fixed**: `scripts/build-driver.ps1` stamps the INFs it puts in
+  the output directory with the current UTC date and time of day.
 
-- [ ] **`WdfDeviceInitSetExclusive(FALSE)` ineffective for control devices**: The WDF
-  API doesn't clear the `DO_EXCLUSIVE` flag on control devices. Workaround: manually
-  clear `DO_EXCLUSIVE` from the WDM `DEVICE_OBJECT` after `WdfDeviceCreate`. This is
-  fragile and undocumented.
+- [x] **`WdfDeviceInitSetExclusive(FALSE)` ineffective for control devices**:
+  not true, and the workaround (clearing `DO_EXCLUSIVE` by hand) is gone. KMDF
+  defaults `Exclusive` to FALSE and passes it to `IoCreateDevice` unchanged. The
+  sharing violations came from our own one-open-per-side check.
 
-- [ ] **`fs.openSync` fails with `EUNKNOWN` on virtual COM ports in Bun**: Bun's
-  `fs.openSync(path, 'r+')` uses `FILE_SHARE_NONE` (`dwShareMode = 0`) when opening
-  device files. This fails on our WDF control devices for an undetermined reason
-  (returns an unknown Win32 error). Using `FILE_SHARE_READ | FILE_SHARE_WRITE` via
-  direct FFI call works. The `serialport` library also uses sharing flags and opens
-  successfully.
+- [x] **`fs.openSync` fails with `EUNKNOWN` on virtual COM ports in Bun**: same
+  cause as Python's `open()` below. The COM device's type was
+  `FILE_DEVICE_UNKNOWN`, so `GetFileType()` returned `FILE_TYPE_UNKNOWN`; it was
+  not the sharing mode. **Fixed** by `FILE_DEVICE_SERIAL_PORT`. Covered by
+  `node/tests/com-semantics.test.ts`.
 
 - [x] **Python's `open()` on a GhostCOM port fails with `EACCES`**: in the
   blackhole CI VM, `open(r"\\.\COM1", "r+b", buffering=0)` on a freshly
@@ -304,32 +285,18 @@
   opens the COM side with plain `open()` again, and
   `test_com_is_a_character_device` checks the type.
 
-- [ ] **`bun run build:driver` fails at the test-signing step**: the driver
-  compiles, then signing dies with:
-
-  ```
-  Get-ChildItem : Cannot find drive. A drive with the name 'Cert' does not exist.
-    at scripts/build-driver.ps1:173
-  ```
-
-  The test certificates are present (`GhostCOMTestCert`, `NodeNullTest` in
-  `Cert:\CurrentUser\My`), and the `Cert:` drive resolves when the script is run
-  directly from pwsh 7 or Windows PowerShell 5.1, including via
-  `powershell -ExecutionPolicy Bypass -File scripts\build-driver.ps1`, which
-  completes compile, sign and catalog. Only the Bun-spawned run fails.
-  **Repro**: `bun run build:driver` on a machine with the test certs installed.
-  **Why it matters**: it looks like a missing-certificate problem and invites
-  regenerating certificates that are fine. Workaround in the README's build
-  commands.
+- [x] **`bun run build:driver` fails at the test-signing step** with "A drive
+  with the name 'Cert' does not exist", under pwsh 7. Bun passed 7's
+  `PSModulePath` on to Windows PowerShell 5.1, which then found 7's
+  `Microsoft.PowerShell.Security`, could not load it, and had no `Cert:` drive.
+  **Fixed**: `scripts/build.ts` removes the variable for the scripts it spawns.
 
 ## Bun Test Runner
 
-- [ ] **Parallel test execution conflicts**: `bun test node/tests/` runs both test files
-  in parallel worker processes. Both test suites interact with the same driver
-  (same COM port namespace), so parallel execution causes port conflicts and test
-  hangs. Run them sequentially: `bun run test` (the package.json script handles
-  cleanup and sequencing). Individual files still work: `bun test node/tests/e2e.test.ts`
-  and `bun test node/tests/compat.test.ts`.
+- [x] **Parallel test execution conflicts**: `bun test node/tests/` runs the
+  files one after another in one process, not in parallel, so there is no
+  conflict to fix. Don't add `--parallel`: every file uses the same driver. Use
+  `bun run test`, which also gives each file its own process and time limit.
 
 ## Signal Path
 
@@ -379,6 +346,30 @@
 
   **Fixed**: `do_write` now loops, retrying with the remaining slice after each
   partial write, with a 1ms sleep when 0 bytes are accepted (ring full).
+
+- [x] **Overlapped writes could interleave**: a write that did not fit in the
+  ring went back to the end of the queue, and a new write went straight to the
+  ring, so with two or more writes in flight one could land inside another.
+  **Fixed**: every write goes through its side's queue, and an unfinished one
+  returns to the head. Covered by `node/tests/com-semantics.test.ts`, as are the
+  next two.
+
+- [x] **`PurgeComm` left pended writes stuck**: `PURGE_RXCLEAR` / `PURGE_TXCLEAR`
+  emptied the ring, but only a read that found data resumed the writes waiting
+  for space, so they hung. **Fixed**: the purge resumes them.
+
+- [x] **`FlushFileBuffers` fails with `ERROR_INVALID_FUNCTION`**
+  ([#11](https://github.com/cinderblock/ghostcom/issues/11)). **Fixed**: a flush
+  queues behind the writes issued before it and completes when they have, as in
+  serial.sys. Like a write, it does not wait for the companion to read.
+
+## Comm Events
+
+- [x] **Events between two `WaitCommEvent` calls were lost**: an app looping over
+  `WaitCommEvent` (.NET `SerialPort`'s `DataReceived`) could sit on received data
+  until more arrived. **Fixed**: events are kept until a wait reports them.
+  `SetCommMask` also now ends a pending wait successfully with no events, and
+  `EV_TXEMPTY` fires when the companion takes the last byte. All as serial.sys.
 
 ## Security
 
