@@ -29,9 +29,9 @@ fix, each with a test that fails without the fix.
 6. [x] `bun run build:driver` and the `Cert:` drive.
 7. [x] `DriverVer` stamped per build.
 8. [x] No duplicate `Root\GhostCOM` devices.
-9. [ ] Tests fail on master (`verify/com-semantics-tests-only`, temporary).
-10. [ ] Full suite green on blackhole; ISSUES.md and ATTEMPTS.md updated.
-11. [ ] PR merged, master green, temporary branch deleted.
+9. [x] Tests fail on master: 9/10, run 50711807925 (temporary branch, deleted).
+10. [x] Full suite green on blackhole; ISSUES.md and ATTEMPTS.md updated.
+11. [x] PR #12 merged as `73c7192`; master green, run 50714851840.
 
 ## Findings
 - KMDF has no queue callback for `IRP_MJ_FLUSH_BUFFERS`, and

@@ -2708,3 +2708,66 @@ as they should.
 - Do not look for an access-mask or share-mode cause when only CRT-based
   opens (`_wopen`, `open()`, `_open_osfhandle`) fail on a device: check
   `GetFileType()` first.
+
+## 2026-12-20 — COM write order, purge, flush, lost comm events; build and install scripts
+
+Every open ISSUES.md entry this repo can fix, plus GitHub #11, plus three
+driver bugs found while reading the code for it. The driver was compiled
+and signed on the dev host but only loaded in the blackhole CI VM. No
+reboot involved.
+
+### What changed
+
+- **Write order** (`portpair.c`, `comport.c`, `companion.c`): a write that
+  did not fit in the ring was put back with `WdfRequestForwardToIoQueue`,
+  which appends to the TAIL, and new writes went straight to the ring. Both
+  let one overlapped write land inside another. Now every write goes
+  through its side's queue, and the unfinished one returns to the HEAD with
+  `WdfRequestRequeue`.
+- **Purge** (`IOCTL_SERIAL_PURGE`): `PURGE_*CLEAR` emptied the ring without
+  resuming the writes pended on it. A read of an empty ring only waits, so
+  nothing else would. The purge resumes them. `PURGE_*ABORT` now cancels
+  queued requests one by one instead of `WdfIoQueuePurge`, which stops the
+  queue and could refuse a request issued right after.
+- **`FlushFileBuffers`** (#11): KMDF has no queue callback for
+  `IRP_MJ_FLUSH_BUFFERS`, and `WdfDeviceWdmDispatchIrpToIoQueue` refuses it
+  ("Only Read/Write/Control/Internal-Control IRPs can be forwarded"). A
+  preprocess callback hands KMDF the IRP as an internal device control,
+  which waits in `ComWriteQueue` behind the earlier writes.
+- **Comm events**: events with no `WaitCommEvent` pending were dropped. They
+  are kept in `EventHistory` until a wait reports them.
+- **`DO_EXCLUSIVE` workaround** removed. KMDF defaults `Exclusive` to FALSE
+  and passes it to `IoCreateDevice`, so it never did anything.
+- **`Cert:` drive**: pwsh 7's `PSModulePath`, inherited through Bun, made
+  Windows PowerShell 5.1 find 7's `Microsoft.PowerShell.Security`.
+  `scripts/build.ts` removes the variable.
+- **`DriverVer`** is stamped at build time with the UTC date and time of day.
+- **Duplicate `Root\GhostCOM` nodes**: the scripts looked the device up by
+  friendly name, which a node has only once a driver is installed on it.
+  They now use the hardware ID (`scripts/root-device.ps1`).
+
+### Result
+
+PR #12, head `c31a9e3`, squashed as `73c7192`. Runs 50712386958 and
+50712418480: all 12 checks green, com-semantics 10/10, every other suite
+file, Rust, Go and Python passed, and the sweep found nothing leaked.
+Master after the merge: run 50714851840.
+
+Before-fix proof, run 50711807925: master's driver with only the new test
+file (temporary branch, since deleted). com-semantics failed 9/10, each for
+its own bug: scrambled bytes both ways, writes still pending 5 s after a
+purge, `FlushFileBuffers` returning FALSE, waits that never completed.
+`fs.openSync` passed, so `FILE_DEVICE_SERIAL_PORT` (PR #9) had fixed it.
+
+`bun run build:driver` from pwsh 7 on the dev host: signed, stamped and
+catalogued, `Get-AuthenticodeSignature` Valid.
+
+Not covered by a test: a rebuild replacing an installed driver through the
+new `DriverVer`, and the clean-up after a failed device install.
+
+### Do not
+
+- Do not write to a ring from a write handler. Queue the write and let
+  `GcomDrainWritesToRing` move it, or it can overtake a pended one.
+- Do not use `WdfRequestForwardToIoQueue` to put a request back: that is
+  the tail. `WdfRequestRequeue` is the head.

@@ -363,6 +363,13 @@
   queues behind the writes issued before it and completes when they have, as in
   serial.sys. Like a write, it does not wait for the companion to read.
 
+- [ ] **`TransmitCommChar` loses its character when the ring is full**:
+  `IOCTL_SERIAL_IMMEDIATE_CHAR` ignores how much `GcomRingWrite` accepted and
+  completes with success. Seen by reading `comport.c`, not reproduced. To
+  reproduce: fill the COM → companion ring (64 KB, companion not reading), call
+  `TransmitCommChar`, then read everything on the companion. It matters because
+  the caller is told the character was sent.
+
 ## Comm Events
 
 - [x] **Events between two `WaitCommEvent` calls were lost**: an app looping over

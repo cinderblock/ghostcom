@@ -23,7 +23,8 @@ security entry. Verified on blackhole CI, never on the host.
 3. [x] Bindings PR (#10, `d6ed7c4`): Rust, Python and Go `destroy` uninstall the devnode
    (`DiUninstallDevice`, as Node does) and create ports with the owned
    (process-lifetime) flag; binding tests cover both.
-4. [ ] Master green on blackhole after all merges; ISSUES.md entries closed.
+4. [x] Master green on blackhole after all merges (run 50714851840); ISSUES.md
+   entries closed (`plans/outstanding-bugs.md`).
 
 ## Findings
 - Python's `open()` EACCES: the UCRT's `_wopen()` rejects a handle whose
