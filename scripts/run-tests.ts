@@ -43,6 +43,8 @@ const TESTS = [
   // Driver-semantics regressions (plans/driver-bugs.md).
   // Full COMMTIMEOUTS semantics on COM-side reads.
   "node/tests/read-timeouts.test.ts",
+  // Write order, purge, FlushFileBuffers, comm events, fs.openSync.
+  "node/tests/com-semantics.test.ts",
   // Signal changes latched while no wait is pending.
   "node/tests/signal-latch.test.ts",
   // Control device: admin-only create/destroy, list open to everyone.
