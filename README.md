@@ -221,15 +221,6 @@ Building for ARM64 additionally needs the Visual Studio component
 ARM64 libraries. `build-driver.ps1` checks for both up front and names
 whichever is missing rather than failing deep inside MSBuild.
 
-If `bun run build:driver` fails at the signing step with *"A drive with the
-name 'Cert' does not exist"*, your certificates are fine; only the
-Bun-spawned PowerShell is affected (see [ISSUES.md](ISSUES.md)). Run the
-script directly instead, which builds, signs and catalogs:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-driver.ps1
-```
-
 ### Cleaning up leaked state
 
 ```powershell

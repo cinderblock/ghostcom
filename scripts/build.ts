@@ -71,23 +71,19 @@ const DRIVER_ARTIFACTS = [
 /**
  * Run a command, inheriting stdio.
  *
- * `shell` defaults to true because bun/npm/napi are .cmd shims on
- * Windows and are not otherwise resolvable. Pass false for a real
- * executable whose arguments contain spaces or quotes — going through
- * cmd.exe re-parses the command line and mangles them.
+ * safeRun resolves the executable and spawns with shell:false where it
+ * can, so arguments containing spaces need no quoting and cmd.exe cannot
+ * re-split them.
  */
 function run(
   cmd: string,
   args: string[],
   cwd: string = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
 ): void {
   const rel = path.relative(ROOT, cwd) || ".";
   console.log(`\n→ [${rel}] ${cmd} ${args.join(" ")}`);
-  /* safeRun resolves the executable and spawns with shell:false where
-   * it can, so arguments containing spaces need no quoting and cmd.exe
-   * cannot re-split them. The old `shell` parameter is gone: callers no
-   * longer have to know which tools are .cmd shims. */
-  const r = safeRun(cmd, args, { cwd, stdio: "inherit" });
+  const r = safeRun(cmd, args, { cwd, env, stdio: "inherit" });
   if (r.error) throw r.error;
   if (r.status !== 0) {
     throw new Error(`${cmd} exited ${r.status} (in ${rel})`);
@@ -95,21 +91,23 @@ function run(
 }
 
 /**
- * Invoke a script in scripts/ with powershell.exe.
+ * Invoke a script in scripts/ with powershell.exe (Windows PowerShell 5.1).
  *
- * `shell: false` is required, not stylistic. powershell.exe is a real
- * executable, and forwarded arguments routinely contain spaces — e.g.
- * `clean:ghostcom -Reason "ctrl-C during tests"`. Going through cmd.exe
- * re-splits those on whitespace, and PowerShell then binds the fragments
- * positionally: the reason becomes "ctrl-C" and "during" silently lands
- * in the next positional parameter. See the note on `run`.
+ * PSModulePath is removed so 5.1 builds its own. Under pwsh 7 the
+ * inherited value lists 7's module directories first; 5.1 then finds 7's
+ * Microsoft.PowerShell.Security, cannot load it, and has no Cert: drive,
+ * which broke test signing. pwsh fixes the variable up when it starts
+ * powershell.exe itself, but not when Bun does.
  */
 function powershell(script: string, args: string[] = []): void {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => k.toLowerCase() !== "psmodulepath"),
+  );
   run(
     "powershell",
     ["-ExecutionPolicy", "Bypass", "-File", path.join("scripts", script), ...args],
     ROOT,
-    false,
+    env,
   );
 }
 
@@ -215,12 +213,10 @@ function buildPython(): void {
   }
   // Pure Python: there is nothing to compile, so "building" is an
   // import check — which also runs the wire-struct size assertions.
-  // shell:false because the -c payload contains spaces and quotes.
   run(
     "python",
     ["-c", "import ghostcom; print('ghostcom', ghostcom.__version__, 'import OK')"],
     PYTHON_DIR,
-    false,
   );
 }
 
