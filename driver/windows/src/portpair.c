@@ -631,6 +631,16 @@ GcomDrainRingToReads(
 
 /* ── Drain pending write IRPs into ring buffer ────────────────── */
 
+/*
+ * Move pended writes into the ring, strictly in the order they were
+ * queued. Caller holds DataLock.
+ *
+ * Stops only when the queue is empty or the ring is full, so between
+ * DataLock sections a pended write implies a full ring. A write that
+ * does not fit goes back to the HEAD of the queue (WdfRequestRequeue).
+ * It used to be forwarded to the tail, which let the next write's bytes
+ * into the middle of it.
+ */
 ULONG
 GcomDrainWritesToRing(
     _In_ PGCOM_RING_BUFFER Ring,
@@ -641,8 +651,7 @@ GcomDrainWritesToRing(
     WDFREQUEST writeReq;
     ULONG totalAdded = 0;
 
-    while (GcomRingWriteAvailable(Ring) > 0 &&
-           NT_SUCCESS(WdfIoQueueRetrieveNextRequest(WriteQueue, &writeReq)))
+    while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(WriteQueue, &writeReq)))
     {
         PVOID writeBuf;
         size_t writeBufLen;
@@ -655,42 +664,41 @@ GcomDrainWritesToRing(
         }
 
         /*
-         * Resume where this request left off. A pended write has already
-         * put `BytesWritten` bytes into the ring; re-writing from offset
-         * 0 would duplicate them, and completing with just this round's
-         * count would report short. Neither is acceptable — see
-         * GCOM_WRITE_CTX in driver.h.
+         * Resume where this request left off: re-writing from offset 0
+         * would duplicate bytes, and completing with only this round's
+         * count would report short. See GCOM_WRITE_CTX in driver.h.
          */
         PGCOM_WRITE_CTX wctx = GcomGetWriteContext(writeReq);
         ULONG total = (ULONG)writeBufLen;
-        ULONG already = wctx->BytesWritten;
-        ULONG bytesWritten = 0;
 
-        if (already < total) {
-            bytesWritten = GcomRingWrite(Ring,
-                                         (const PUCHAR)writeBuf + already,
-                                         total - already);
-            already += bytesWritten;
-            wctx->BytesWritten = already;
-            totalAdded += bytesWritten;
-        }
-
-        /* Try to satisfy pending reads on the peer side. */
-        if (bytesWritten > 0 && PeerReadQueue) {
-            GcomDrainRingToReads(Ring, PeerReadQueue);
-        }
-
-        if (already >= total) {
-            WdfRequestCompleteWithInformation(writeReq, STATUS_SUCCESS, total);
-        } else {
-            /* Ring still full — re-queue and stop; more space may free later. */
-            NTSTATUS fwdSt = WdfRequestForwardToIoQueue(writeReq, WriteQueue);
-            if (!NT_SUCCESS(fwdSt)) {
-                TraceEvents(0, 0, "DrainWritesToRing: forward failed 0x%08X", fwdSt);
-                WdfRequestComplete(writeReq, fwdSt);
+        while (wctx->BytesWritten < total) {
+            ULONG added = GcomRingWrite(
+                Ring,
+                (const PUCHAR)writeBuf + wctx->BytesWritten,
+                total - wctx->BytesWritten);
+            if (added == 0) {
+                break;  /* ring full */
             }
-            break;
+            wctx->BytesWritten += added;
+            totalAdded += added;
+
+            /* Serving the peer's reads may free space: try again. */
+            if (PeerReadQueue) {
+                GcomDrainRingToReads(Ring, PeerReadQueue);
+            }
         }
+
+        if (wctx->BytesWritten >= total) {
+            WdfRequestCompleteWithInformation(writeReq, STATUS_SUCCESS, total);
+            continue;
+        }
+
+        st = WdfRequestRequeue(writeReq);
+        if (NT_SUCCESS(st)) {
+            break;  /* resumes when the peer reads */
+        }
+        TraceEvents(0, 0, "DrainWritesToRing: requeue failed 0x%08X", st);
+        WdfRequestComplete(writeReq, st);
     }
 
     return totalAdded;

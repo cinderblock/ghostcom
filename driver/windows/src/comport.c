@@ -862,21 +862,27 @@ GcomComPumpLocked(
     _In_ PGCOM_PORT_PAIR PortPair
 )
 {
+    ULONG added = 0;
+
     /*
-     * Reading frees ring space, which may let a pended companion write
-     * resume, which adds data the current read may still want. Repeat
-     * until neither side moves. Each pass either consumes bytes or
-     * stops, and the ring is finite, so this terminates.
+     * Pended writes first, then reads. Reading frees ring space, which
+     * may let a pended write resume, which adds data the current read
+     * may still want: repeat until the reads take nothing more.
      */
-    for (;;) {
-        ULONG consumed = GcomComServiceReadsLocked(PortPair);
-        if (consumed == 0 || !PortPair->CompWriteQueue) {
-            return;
+    do {
+        if (PortPair->CompWriteQueue) {
+            added += GcomDrainWritesToRing(&PortPair->CompanionToCom,
+                                           PortPair->CompWriteQueue, NULL);
         }
-        if (GcomDrainWritesToRing(&PortPair->CompanionToCom,
-                                  PortPair->CompWriteQueue, NULL) == 0) {
-            return;
-        }
+    } while (GcomComServiceReadsLocked(PortPair) != 0);
+
+    /*
+     * Notify WaitCommEvent here rather than in the write path, so data
+     * that arrives when a pended write resumes is announced too.
+     * SignalLock nests inside DataLock; nothing takes them the other way.
+     */
+    if (added != 0) {
+        GcomCheckWaitMask(PortPair, SERIAL_EV_RXCHAR);
     }
 }
 
@@ -976,6 +982,19 @@ GcomComEvtRead(
 /* ── COM-side Write ───────────────────────────────────────────── */
 
 VOID
+GcomComResumeWritesLocked(
+    _In_ PGCOM_PORT_PAIR PortPair
+)
+{
+    if (PortPair->ComWriteQueue) {
+        PortPair->PerfStats.TransmittedCount +=
+            GcomDrainWritesToRing(&PortPair->ComToCompanion,
+                                  PortPair->ComWriteQueue,
+                                  PortPair->CompReadQueue);
+    }
+}
+
+VOID
 GcomComEvtWrite(
     _In_ WDFQUEUE   Queue,
     _In_ WDFREQUEST Request,
@@ -983,6 +1002,7 @@ GcomComEvtWrite(
 )
 {
     UNREFERENCED_PARAMETER(Queue);
+    UNREFERENCED_PARAMETER(Length);
 
     WDFFILEOBJECT fileObj = WdfRequestGetFileObject(Request);
     PGCOM_FILE_CTX fileCtx = GcomGetFileContext(fileObj);
@@ -993,94 +1013,39 @@ GcomComEvtWrite(
         return;
     }
 
-    PVOID inputBuf;
-    size_t inputLen;
-    NTSTATUS st = WdfRequestRetrieveInputBuffer(Request, 1, &inputBuf, &inputLen);
+    /*
+     * Every write goes through ComWriteQueue, even one the ring could
+     * take whole, so writes reach the ring in the order they were issued.
+     * Writing straight to the ring let a new write slip in ahead of one
+     * still pended.
+     *
+     * A write is never completed short: serial.sys guarantees the whole
+     * buffer is written, and callers that do not loop would lose the
+     * tail. GcomDrainWritesToRing copies what fits, records progress on
+     * the request, and leaves it pended until the companion reads.
+     *
+     * WDF recycles request objects without zeroing their context, so
+     * BytesWritten is set here, before the request is queued.
+     */
+    GcomGetWriteContext(Request)->BytesWritten = 0;
+
+    BOOLEAN ringEmpty = FALSE;
+
+    WdfSpinLockAcquire(pp->DataLock);
+    NTSTATUS st = pp->ComWriteQueue
+                      ? WdfRequestForwardToIoQueue(Request, pp->ComWriteQueue)
+                      : STATUS_DEVICE_NOT_CONNECTED;
+    if (NT_SUCCESS(st)) {
+        GcomComResumeWritesLocked(pp);
+        ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
+    }
+    WdfSpinLockRelease(pp->DataLock);
+
     if (!NT_SUCCESS(st)) {
         WdfRequestComplete(Request, st);
-        return;
-    }
-
-    /*
-     * Never complete a COM-side write short.
-     *
-     * A Win32 app calling WriteFile on a COM port expects the whole
-     * buffer to be written — that is what serial.sys guarantees. We used
-     * to complete with whatever the ring happened to accept, so a caller
-     * writing 32 KB into a 64 KB ring that was already half full got
-     * back "wrote 32767/32768" and, if it did not loop, silently lost
-     * the tail.
-     *
-     * So: copy what fits, record the progress on the request, and pend
-     * the remainder on ComWriteQueue. GcomDrainWritesToRing resumes it
-     * when the companion reads and frees space, and only then is the
-     * request completed — with the full count.
-     */
-    PGCOM_WRITE_CTX wctx = GcomGetWriteContext(Request);
-
-    /*
-     * This path always starts at offset 0. EvtIoWrite only ever sees NEW
-     * requests — a partially-written one is pended on ComWriteQueue and
-     * resumed by GcomDrainWritesToRing, which never re-enters here. So
-     * BytesWritten is *assigned*, never read, on this path: WDF recycles
-     * request objects and does not guarantee a zeroed context on reuse,
-     * so trusting a stale value would skip the first N bytes.
-     */
-    WdfSpinLockAcquire(pp->DataLock);
-
-    ULONG total = (ULONG)min(inputLen, Length);
-    ULONG bytesWritten = GcomRingWrite(&pp->ComToCompanion,
-                                       (const PUCHAR)inputBuf,
-                                       total);
-    wctx->BytesWritten = bytesWritten;
-
-    if (bytesWritten > 0) {
-        /* Wake up pending companion reads. */
-        if (pp->CompReadQueue) {
-            GcomDrainRingToReads(&pp->ComToCompanion, pp->CompReadQueue);
-        }
-        pp->PerfStats.TransmittedCount += bytesWritten;
-    }
-
-    if (bytesWritten >= total) {
-        BOOLEAN ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
-        WdfSpinLockRelease(pp->DataLock);
-
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, total);
-
-        /* Notify WaitCommEvent (EV_TXEMPTY when ring drains). */
-        if (ringEmpty) {
-            GcomCheckWaitMask(pp, SERIAL_EV_TXEMPTY);
-        }
-    } else {
-        /* Ring full (or only partly drained) — pend the remainder. */
-        st = WdfRequestForwardToIoQueue(Request, pp->ComWriteQueue);
-
-        if (NT_SUCCESS(st)) {
-            /*
-             * Resume immediately if space is already free.
-             *
-             * GcomDrainRingToReads above may have just emptied the ring
-             * straight into a pending companion read. If so, nothing
-             * else would ever restart us: the only other caller of
-             * GcomDrainWritesToRing is GcomCompEvtRead, and it only
-             * fires when a read finds data in the ring — which cannot
-             * happen while the ring sits empty waiting on this very
-             * request. That is a deadlock, and it is invisible to any
-             * test whose writes fit in the ring (a 32 KB write into a
-             * 64 KB ring never pends at all). A single WriteFile larger
-             * than the ring hangs forever without this.
-             */
-            GcomDrainWritesToRing(&pp->ComToCompanion,
-                                  pp->ComWriteQueue,
-                                  pp->CompReadQueue);
-        }
-
-        WdfSpinLockRelease(pp->DataLock);
-
-        if (!NT_SUCCESS(st)) {
-            WdfRequestComplete(Request, st);
-        }
+    } else if (ringEmpty) {
+        /* Notify WaitCommEvent: everything written has been taken. */
+        GcomCheckWaitMask(pp, SERIAL_EV_TXEMPTY);
     }
 }
 
@@ -1097,6 +1062,24 @@ GcomQueuePurgeComplete(
 {
     UNREFERENCED_PARAMETER(Context);
     WdfIoQueueStart(Queue);
+}
+
+
+/*
+ * Cancel every request in a manual queue (PURGE_TXABORT / RXABORT).
+ * DataLock held. Unlike WdfIoQueuePurge this never stops the queue, so
+ * a read or write issued right after the purge cannot be refused.
+ */
+static VOID
+GcomAbortQueueLocked(
+    _In_opt_ WDFQUEUE Queue
+)
+{
+    WDFREQUEST req;
+
+    while (Queue && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(Queue, &req))) {
+        WdfRequestComplete(req, STATUS_CANCELLED);
+    }
 }
 
 
@@ -1574,31 +1557,33 @@ GcomComEvtIoctl(
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG),
                                                 (PVOID*)&flags, NULL);
         if (NT_SUCCESS(status)) {
-            if (*flags & SERIAL_PURGE_TXABORT && pp->ComWriteQueue) {
-                WdfIoQueuePurge(pp->ComWriteQueue,
-                                GcomQueuePurgeComplete, NULL);
+            WdfSpinLockAcquire(pp->DataLock);
+            if (*flags & SERIAL_PURGE_TXABORT) {
+                GcomAbortQueueLocked(pp->ComWriteQueue);
             }
-            if (*flags & SERIAL_PURGE_RXABORT && pp->ComReadQueue) {
-                WdfIoQueuePurge(pp->ComReadQueue,
-                                GcomQueuePurgeComplete, NULL);
+            if (*flags & SERIAL_PURGE_RXABORT) {
+                GcomAbortQueueLocked(pp->ComReadQueue);
 
                 /* The read in progress is not in the queue: abort it too. */
-                WdfSpinLockAcquire(pp->DataLock);
                 if (pp->ComCurrentRead && !pp->ComCurrentReadCancelling) {
                     (VOID)GcomComCompleteCurrentLocked(pp, STATUS_CANCELLED);
                 }
-                WdfSpinLockRelease(pp->DataLock);
             }
-            if (*flags & (SERIAL_PURGE_TXCLEAR | SERIAL_PURGE_RXCLEAR)) {
-                WdfSpinLockAcquire(pp->DataLock);
-                if (*flags & SERIAL_PURGE_TXCLEAR) {
-                    GcomRingFlush(&pp->ComToCompanion);
-                }
-                if (*flags & SERIAL_PURGE_RXCLEAR) {
-                    GcomRingFlush(&pp->CompanionToCom);
-                }
-                WdfSpinLockRelease(pp->DataLock);
+
+            /*
+             * Emptying a ring frees space without a read, so resume the
+             * writes pended on it here. Nothing else would: a read of an
+             * empty ring just waits.
+             */
+            if (*flags & SERIAL_PURGE_TXCLEAR) {
+                GcomRingFlush(&pp->ComToCompanion);
+                GcomComResumeWritesLocked(pp);
             }
+            if (*flags & SERIAL_PURGE_RXCLEAR) {
+                GcomRingFlush(&pp->CompanionToCom);
+                GcomComPumpLocked(pp);
+            }
+            WdfSpinLockRelease(pp->DataLock);
             WdfRequestComplete(Request, STATUS_SUCCESS);
         } else {
             WdfRequestComplete(Request, status);
