@@ -141,6 +141,91 @@ GcomComEvtFileCleanup(
 }
 
 
+/* ── FlushFileBuffers ─────────────────────────────────────────── */
+
+/*
+ * serial.sys queues a flush behind the writes already issued and
+ * completes it when its turn comes, so FlushFileBuffers returns once
+ * every earlier write has completed. GhostCOM does the same: a flush
+ * waits in ComWriteQueue and GcomDrainWritesToRing completes it. It does
+ * not wait for the companion to read the ring, just as a write does not.
+ *
+ * KMDF has no queue callback for IRP_MJ_FLUSH_BUFFERS: unhandled, it
+ * fails the IRP with STATUS_INVALID_DEVICE_REQUEST, and
+ * WdfDeviceWdmDispatchIrpToIoQueue refuses it too. So the preprocess
+ * callback hands the framework the IRP as an internal device control, a
+ * request type queues do accept. Cancellation, purge and device removal
+ * then treat a waiting flush exactly like a waiting write.
+ *
+ * User mode cannot send this code: DeviceIoControl issues
+ * IRP_MJ_DEVICE_CONTROL, which goes to GcomComEvtIoctl.
+ */
+#define IOCTL_GCOM_INTERNAL_FLUSH \
+    CTL_CODE(FILE_DEVICE_SERIAL_PORT, 0x900, METHOD_NEITHER, FILE_ANY_ACCESS)
+
+static EVT_WDFDEVICE_WDM_IRP_PREPROCESS GcomComPreprocessFlush;
+
+static NTSTATUS
+GcomComPreprocessFlush(
+    _In_ WDFDEVICE Device,
+    _Inout_ PIRP   Irp
+)
+{
+    IoCopyCurrentIrpStackLocationToNext(Irp);
+
+    PIO_STACK_LOCATION next = IoGetNextIrpStackLocation(Irp);
+    next->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
+    next->MinorFunction = 0;
+    RtlZeroMemory(&next->Parameters, sizeof(next->Parameters));
+    next->Parameters.DeviceIoControl.IoControlCode = IOCTL_GCOM_INTERNAL_FLUSH;
+
+    return WdfDeviceWdmDispatchPreprocessedIrp(Device, Irp);
+}
+
+static EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL GcomComEvtInternalIoctl;
+
+static VOID
+GcomComEvtInternalIoctl(
+    _In_ WDFQUEUE   Queue,
+    _In_ WDFREQUEST Request,
+    _In_ size_t     OutputBufferLength,
+    _In_ size_t     InputBufferLength,
+    _In_ ULONG      IoControlCode
+)
+{
+    UNREFERENCED_PARAMETER(Queue);
+    UNREFERENCED_PARAMETER(OutputBufferLength);
+    UNREFERENCED_PARAMETER(InputBufferLength);
+
+    if (IoControlCode != IOCTL_GCOM_INTERNAL_FLUSH) {
+        WdfRequestComplete(Request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
+
+    PGCOM_FILE_CTX fileCtx = GcomGetFileContext(WdfRequestGetFileObject(Request));
+    PGCOM_PORT_PAIR pp = fileCtx->PortPair;
+
+    if (!pp || !pp->Active) {
+        WdfRequestComplete(Request, STATUS_DEVICE_NOT_CONNECTED);
+        return;
+    }
+
+    WdfSpinLockAcquire(pp->DataLock);
+    NTSTATUS st = pp->ComWriteQueue
+                      ? WdfRequestForwardToIoQueue(Request, pp->ComWriteQueue)
+                      : STATUS_DEVICE_NOT_CONNECTED;
+    if (NT_SUCCESS(st)) {
+        /* Completes it at once when no write is pended ahead of it. */
+        GcomComResumeWritesLocked(pp);
+    }
+    WdfSpinLockRelease(pp->DataLock);
+
+    if (!NT_SUCCESS(st)) {
+        WdfRequestComplete(Request, st);
+    }
+}
+
+
 /* ── COM read timer ───────────────────────────────────────────── */
 
 static EVT_WDF_TIMER GcomComReadTimerFunc;
@@ -223,6 +308,13 @@ GcomComPortCreate(
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&reqAttributes, GCOM_WRITE_CTX);
     WdfDeviceInitSetRequestAttributes(deviceInit, &reqAttributes);
 
+    status = WdfDeviceInitAssignWdmIrpPreprocessCallback(
+        deviceInit, GcomComPreprocessFlush, IRP_MJ_FLUSH_BUFFERS, NULL, 0);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(deviceInit);
+        return status;
+    }
+
     /* ── Create the device ──────────────────────────────────── */
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, GCOM_PORT_DEVICE_CTX);
@@ -256,6 +348,7 @@ GcomComPortCreate(
     queueConfig.EvtIoRead = GcomComEvtRead;
     queueConfig.EvtIoWrite = GcomComEvtWrite;
     queueConfig.EvtIoDeviceControl = GcomComEvtIoctl;
+    queueConfig.EvtIoInternalDeviceControl = GcomComEvtInternalIoctl;
 
     WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject = comDevice;
@@ -281,7 +374,8 @@ GcomComPortCreate(
         return status;
     }
 
-    /* Pending COM writes (when ring buffer is full). */
+    /* Pending COM writes (when ring buffer is full), and flushes
+     * waiting for them. */
     status = WdfIoQueueCreate(comDevice, &queueConfig, &attributes,
                                &PortPair->ComWriteQueue);
     if (!NT_SUCCESS(status)) {

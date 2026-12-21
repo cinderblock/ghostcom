@@ -653,6 +653,16 @@ GcomDrainWritesToRing(
 
     while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(WriteQueue, &writeReq)))
     {
+        WDF_REQUEST_PARAMETERS params;
+        WDF_REQUEST_PARAMETERS_INIT(&params);
+        WdfRequestGetParameters(writeReq, &params);
+        if (params.Type != WdfRequestTypeWrite) {
+            /* A flush (GcomComEvtInternalIoctl): it is at the head, so
+             * every write issued before it has completed. */
+            WdfRequestCompleteWithInformation(writeReq, STATUS_SUCCESS, 0);
+            continue;
+        }
+
         PVOID writeBuf;
         size_t writeBufLen;
         NTSTATUS st = WdfRequestRetrieveInputBuffer(
