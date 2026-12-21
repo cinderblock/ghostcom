@@ -57,6 +57,12 @@ GcomComEvtFileCreate(
     fileCtx->FileType = GcomFileTypeCom;
     fileCtx->PortPair = pp;
 
+    /* The wait mask belongs to the handle that set it, as in serial.sys. */
+    WdfSpinLockAcquire(pp->SignalLock);
+    pp->SignalState.WaitMask = 0;
+    pp->EventHistory = 0;
+    WdfSpinLockRelease(pp->SignalLock);
+
     /* Notify the companion side that the COM port was opened. */
     GcomSignalChanged(pp, GCOM_CHANGED_COM_OPEN);
 
@@ -1144,21 +1150,6 @@ GcomComEvtWrite(
 }
 
 
-/* ── Queue purge completion — restart the queue ──────────────── */
-
-static EVT_WDF_IO_QUEUE_STATE GcomQueuePurgeComplete;
-
-static VOID
-GcomQueuePurgeComplete(
-    _In_ WDFQUEUE Queue,
-    _In_ WDFCONTEXT Context
-)
-{
-    UNREFERENCED_PARAMETER(Context);
-    WdfIoQueueStart(Queue);
-}
-
-
 /*
  * Cancel every request in a manual queue (PURGE_TXABORT / RXABORT).
  * DataLock held. Unlike WdfIoQueuePurge this never stops the queue, so
@@ -1488,17 +1479,13 @@ GcomComEvtIoctl(
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG),
                                                 (PVOID*)&mask, NULL);
         if (NT_SUCCESS(status)) {
+            /* As serial.sys: a pending wait completes successfully with
+             * no events, and events no longer in the mask are forgotten. */
             WdfSpinLockAcquire(pp->SignalLock);
+            (VOID)GcomCompleteWaitsLocked(pp, 0);
             pp->SignalState.WaitMask = *mask;
+            pp->EventHistory &= *mask;
             WdfSpinLockRelease(pp->SignalLock);
-
-            /* Cancel any pending WAIT_ON_MASK requests — per spec,
-             * setting a new mask cancels previous waits.
-             * The purge callback restarts the queue so new waits work. */
-            if (pp->WaitMaskQueue) {
-                WdfIoQueuePurge(pp->WaitMaskQueue,
-                                GcomQueuePurgeComplete, NULL);
-            }
 
             GcomSignalChanged(pp, GCOM_CHANGED_WAIT_MASK);
             WdfRequestComplete(Request, STATUS_SUCCESS);
@@ -1527,8 +1514,37 @@ GcomComEvtIoctl(
 
     case IOCTL_SERIAL_WAIT_ON_MASK:
     {
-        /* Pend this request until a matching event occurs. */
-        status = WdfRequestForwardToIoQueue(Request, pp->WaitMaskQueue);
+        /*
+         * Report events that happened since the last wait at once, else
+         * pend until GcomCheckWaitMask records one. The check and the
+         * pend share SignalLock with it, so none can slip between them.
+         */
+        PULONG events;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(ULONG),
+                                                 (PVOID*)&events, NULL);
+        if (!NT_SUCCESS(status)) {
+            WdfRequestComplete(Request, status);
+            return;
+        }
+
+        WdfSpinLockAcquire(pp->SignalLock);
+        if (pp->EventHistory != 0) {
+            *events = pp->EventHistory;
+            pp->EventHistory = 0;
+            WdfSpinLockRelease(pp->SignalLock);
+            WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS,
+                                              sizeof(ULONG));
+            return;
+        }
+        if (pp->SignalState.WaitMask == 0) {
+            status = STATUS_INVALID_PARAMETER;  /* nothing can complete it */
+        } else if (!pp->WaitMaskQueue) {
+            status = STATUS_DEVICE_NOT_CONNECTED;
+        } else {
+            status = WdfRequestForwardToIoQueue(Request, pp->WaitMaskQueue);
+        }
+        WdfSpinLockRelease(pp->SignalLock);
+
         if (!NT_SUCCESS(status)) {
             WdfRequestComplete(Request, status);
         }

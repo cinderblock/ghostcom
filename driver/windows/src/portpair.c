@@ -715,7 +715,40 @@ GcomDrainWritesToRing(
 }
 
 
-/* ── Check WaitCommEvent mask ─────────────────────────────────── */
+/* ── WaitCommEvent ────────────────────────────────────────────── */
+
+BOOLEAN
+GcomCompleteWaitsLocked(
+    _In_ PGCOM_PORT_PAIR PortPair,
+    _In_ ULONG Events
+)
+{
+    WDFREQUEST waitReq;
+    BOOLEAN delivered = FALSE;
+
+    /* NULLed under SignalLock by the destroy path. */
+    if (!PortPair->WaitMaskQueue) {
+        return FALSE;
+    }
+
+    while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(
+            PortPair->WaitMaskQueue, &waitReq)))
+    {
+        PULONG output;
+        NTSTATUS st = WdfRequestRetrieveOutputBuffer(
+            waitReq, sizeof(ULONG), (PVOID*)&output, NULL);
+        if (NT_SUCCESS(st)) {
+            *output = Events;
+            WdfRequestCompleteWithInformation(waitReq, STATUS_SUCCESS,
+                                              sizeof(ULONG));
+            delivered = TRUE;
+        } else {
+            WdfRequestComplete(waitReq, st);
+        }
+    }
+
+    return delivered;
+}
 
 VOID
 GcomCheckWaitMask(
@@ -728,40 +761,20 @@ GcomCheckWaitMask(
     }
 
     /*
-     * If the COM side has a pending WaitCommEvent (IOCTL_SERIAL_WAIT_ON_MASK)
-     * and the event bits match the wait mask, complete the request.
-     *
-     * Snapshot the queue handle under SignalLock so the destroy path
-     * can safely NULL it before deleting the device.
+     * Latch, then deliver, as serial.sys does. An app loops over
+     * WaitCommEvent, and events also happen between two of its calls; the
+     * next call must report those at once (IOCTL_SERIAL_WAIT_ON_MASK
+     * checks EventHistory under this same lock). They used to be lost, so
+     * a .NET SerialPort could sit on received data until more arrived.
      */
     WdfSpinLockAcquire(PortPair->SignalLock);
-    ULONG waitMask = PortPair->SignalState.WaitMask;
-    WDFQUEUE waitQueue = PortPair->WaitMaskQueue;
-    WdfSpinLockRelease(PortPair->SignalLock);
-
-    ULONG matchedEvents = Events & waitMask;
-
-    if (matchedEvents == 0 || !waitQueue) {
-        return;
-    }
-
-    WDFREQUEST waitReq;
-    while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(
-            waitQueue, &waitReq)))
+    PortPair->EventHistory |= Events & PortPair->SignalState.WaitMask;
+    if (PortPair->EventHistory != 0 &&
+        GcomCompleteWaitsLocked(PortPair, PortPair->EventHistory))
     {
-        PULONG output;
-        size_t outputLen;
-        NTSTATUS st = WdfRequestRetrieveOutputBuffer(
-            waitReq, sizeof(ULONG), (PVOID*)&output, &outputLen
-        );
-        if (NT_SUCCESS(st)) {
-            *output = matchedEvents;
-            WdfRequestCompleteWithInformation(waitReq, STATUS_SUCCESS,
-                                              sizeof(ULONG));
-        } else {
-            WdfRequestComplete(waitReq, st);
-        }
+        PortPair->EventHistory = 0;
     }
+    WdfSpinLockRelease(PortPair->SignalLock);
 }
 
 

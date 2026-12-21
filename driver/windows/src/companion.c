@@ -388,9 +388,15 @@ GcomCompEvtRead(
     if (bytesRead > 0) {
         /* Unblock any pending COM-side writes. */
         GcomComResumeWritesLocked(pp);
+        BOOLEAN ringEmpty = GcomRingIsEmpty(&pp->ComToCompanion);
         WdfSpinLockRelease(pp->DataLock);
 
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, bytesRead);
+
+        /* Notify WaitCommEvent: everything the COM side wrote is taken. */
+        if (ringEmpty) {
+            GcomCheckWaitMask(pp, SERIAL_EV_TXEMPTY);
+        }
     } else {
         /* No data available — pend the request (overlapped ReadFile). */
         st = WdfRequestForwardToIoQueue(Request, pp->CompReadQueue);
