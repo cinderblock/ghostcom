@@ -74,56 +74,16 @@ build` works standalone.
 
 ## Architecture
 
-Monorepo: one shared kernel driver, one self-contained publishable
-package per language binding.
+The README has the repository layout, where OS-specific code lives, and the
+architecture. Three things there are deliberate, so don't "fix" them:
 
-Top-level directories are the packages themselves — there is no `src/`
-wrapper. Everything was hoisted out of `src/` on 2026-07-31, mainly so
-the Go module path is `github.com/cinderblock/ghostcom/go` rather than
-`.../src/go`.
-
-```
-driver/            kernel-level components, partitioned by OS
-  └── windows/         KMDF driver (C) — shared, not published alone
-      └── src/             the C sources (driver.c, ioctls.h, …)
-node/              npm package "ghostcom"
-  ├── addon/           Rust napi-rs native addon
-  ├── ts/              TypeScript library source
-  ├── examples/        runnable examples
-  └── tests/           integration tests (run from root: `bun run test`)
-rust/              crates.io "ghostcom" — library + `ghostcom` CLI
-python/            PyPI "ghostcom" — pure ctypes, no compiled extension
-go/                Go module — pure syscall, no cgo, no dependencies
-scripts/           build orchestration, driver install, test runner
-```
-
-The three non-Node bindings are deliberately **pure** — no compiled
-extension, no cgo — so each ships as one universal artifact. The driver
-is the only architecture-specific piece.
-
-**Where OS-specific code lives.** `driver/` partitions by OS as
-directories. The bindings do not: each uses its own toolchain's
-mechanism, because a uniform `<lang>/{windows,linux,darwin}/` would
-fight Cargo (crate sources must be under `src/`), Python (the package
-dir must be importable) and Go (a directory is a package, not a
-platform variant).
-
-| Package | OS-specific code | Mechanism |
-|---------|------------------|-----------|
-| `driver/` | `windows/` | directory per OS |
-| `node/addon/` | `src/platform/{windows,linux,macos}/` | `#[cfg(target_os)]` |
-| `rust/` | `src/sys/{windows,unsupported}.rs` | `#[cfg(target_os)]` |
-| `python/` | `_win.py` | `sys.platform` check |
-| `go/` | `device_windows.go`, `device_other.go` | filename build tags |
-
-Note Go spells it `darwin` while Rust and the Node addon spell it
-`macos` — that is each toolchain's own term, not an inconsistency to
-"fix".
-
-Three layers in the Node binding:
-1. **KMDF kernel driver** (`driver/windows/src/`) — creates virtual COM ports
-2. **Rust native addon** (`node/addon/src/`) — bridges driver to Node.js via N-API
-3. **TypeScript API** (`node/ts/`) — user-facing API
+- The Rust, Python and Go bindings are **pure**: no compiled extension, no cgo,
+  so each ships as one universal artifact. The driver is the only
+  architecture-specific piece.
+- Only `driver/` splits by OS into directories. Each binding uses its own
+  toolchain's mechanism, and Go says `darwin` where Rust says `macos`.
+- The packages sit at the repo root, with no `src/` wrapper, so the Go module path
+  stays `github.com/cinderblock/ghostcom/go`.
 
 `driver/windows/src/ioctls.h` is the canonical IOCTL protocol definition.
 `node/addon/src/wire.rs` and `rust/src/wire.rs` are hand-kept
@@ -134,9 +94,3 @@ The driver creates two device types per virtual port:
 - Companion device (`\\.\GCOM<N>`) — our addon opens this
 
 Plus one control device (`\\.\GCOMControl`) for management IOCTLs.
-
-## Current test status (from ATTEMPTS.md)
-- 23/23 core tests passing as of v0.48.3
-- PDO enumeration working (COM ports appear in Device Manager)
-- Signal notifications working
-- Data streaming working

@@ -316,7 +316,7 @@ Findings from `driver/windows/src/*.c` and `*.h`. Severity preserved from the au
 ## ATTEMPTS.md / CLAUDE.md
 
 ### C-9. "23/23 tests / v0.48.3" is stale
-- [ ] **Update `.claude/CLAUDE.md:82` to reflect current driver version and test count (57 `it` blocks across 11 files).**
+- [x] **Update `.claude/CLAUDE.md:82`**: the snapshot is gone; test results live in ATTEMPTS.md.
 - [ ] **Add an ATTEMPTS.md entry noting the expansion to the new test matrix and the current pass/fail distribution.**
 
 ### C-10. Cert-name ambiguity
